@@ -176,12 +176,15 @@ public sealed partial class SaveSlotService(PalContext context, ServerProcessSer
         return registry;
     }
 
-    public async Task<string> GetWorldGuidAsync(CancellationToken cancellationToken = default)
+    public Task<string> GetWorldGuidAsync(CancellationToken cancellationToken = default) =>
+        ReadWorldGuidAsync(context.ServerPaths, cancellationToken);
+
+    internal static async Task<string> ReadWorldGuidAsync(ServerPaths paths, CancellationToken cancellationToken)
     {
-        if (!File.Exists(context.ServerPaths.UserSettingsPath)) throw new FileNotFoundException("找不到 GameUserSettings.ini。", context.ServerPaths.UserSettingsPath);
-        var content = await File.ReadAllTextAsync(context.ServerPaths.UserSettingsPath, cancellationToken);
+        var content = await File.ReadAllTextAsync(paths.UserSettingsPath, cancellationToken);
         var match = DedicatedServerNameRegex().Match(content);
-        if (!match.Success) throw new InvalidOperationException("GameUserSettings.ini 中缺少 DedicatedServerName。 ");
+        if (!match.Success || match.NextMatch().Success)
+            throw new InvalidOperationException("GameUserSettings.ini 中 DedicatedServerName 缺失或重复。");
         return match.Groups[1].Value.Trim().ToUpperInvariant();
     }
 

@@ -69,6 +69,8 @@ internal static partial class RegressionCases
         await ThrowsAsync<OperationCanceledException>(() => rest.GetInfoAsync(new CancellationToken(true)));
     });
 
+    private const string WorldSection = "[/Script/Pal.PalGameWorldSettings]\r\n";
+
     internal static Task LaunchOptionsAsync() => InTempAsync(async root =>
     {
         var fixture = await CreateRestoreFixtureAsync(root);
@@ -76,7 +78,7 @@ internal static partial class RegressionCases
         var context = env.Context;
         Directory.CreateDirectory(context.ServerPaths.ConfigRoot);
         await File.WriteAllTextAsync(context.ServerPaths.UserSettingsPath, $"DedicatedServerName={fixture.Registry.Slots[0].WorldGuid}");
-        const string validIni = """OptionSettings=(RESTAPIEnabled=True,AdminPassword="synthetic",RESTAPIPort=8212)""";
+        const string validIni = WorldSection + """OptionSettings=(RESTAPIEnabled=True,AdminPassword="synthetic",RESTAPIPort=8212)""";
         await File.WriteAllTextAsync(context.ServerPaths.SettingsPath, validIni);
         var option = Path.Combine(fixture.World, "WorldOption.sav");
         await File.WriteAllTextAsync(option, "original");
@@ -109,7 +111,7 @@ internal static partial class RegressionCases
         var manager = env.Manager(http);
         var missing = await manager.CheckStartupConfigurationAsync();
         True(missing.Issues.Any(x => x.Contains("PalWorldSettings.ini", StringComparison.Ordinal)), "missing settings not reported");
-        await File.WriteAllTextAsync(paths.SettingsPath, """OptionSettings=(RESTAPIEnabled=False,AdminPassword=" ",RESTAPIPort=65536)""");
+        await File.WriteAllTextAsync(paths.SettingsPath, WorldSection + """OptionSettings=(RESTAPIEnabled=False,AdminPassword=" ",RESTAPIPort=65536)""");
         var invalid = await manager.CheckStartupConfigurationAsync();
         Equal(3, invalid.Issues.Count);
         True(invalid.RestPort is null, "invalid port unexpectedly usable");
@@ -123,7 +125,7 @@ internal static partial class RegressionCases
         await File.WriteAllTextAsync(paths.SettingsPath, $"OptionSettings=({secret})");
         var malformed = await manager.CheckStartupConfigurationAsync();
         True(!string.Join(" ", malformed.Issues).Contains(secret, StringComparison.Ordinal), "raw INI contents leaked in report");
-        await File.WriteAllTextAsync(paths.SettingsPath, $$"""OptionSettings=(RESTAPIEnabled=True,AdminPassword="{{secret}}")""");
+        await File.WriteAllTextAsync(paths.SettingsPath, WorldSection + $$"""OptionSettings=(RESTAPIEnabled=True,AdminPassword="{{secret}}")""");
         var ready = await manager.CheckStartupConfigurationAsync();
         True(ready.Passed, "valid configuration did not pass");
         Equal(8212, ready.RestPort!.Value);
@@ -134,7 +136,53 @@ internal static partial class RegressionCases
         var verified = await ServerConfigurationService.VerifyRunningAsync(ready, rest, fixture.Registry.Slots[0].WorldGuid, default);
         True(verified.ConnectionStatus.StartsWith("已验证", StringComparison.Ordinal), "valid REST was not verified");
         var mismatch = await ServerConfigurationService.VerifyRunningAsync(ready, rest, new string('F', 32), default);
-        True(mismatch.ConnectionStatus.Contains("不一致", StringComparison.Ordinal), "wrong world's REST result was treated as verified");
+        True(!mismatch.Passed && mismatch.ConnectionStatus.Contains("不一致", StringComparison.Ordinal), "wrong world's REST result was treated as verified");
+    });
+
+    internal static Task RepairConfigurationAsync() => InTempAsync(async root =>
+    {
+        var fixture = await CreateRestoreFixtureAsync(root);
+        var paths = fixture.Env.Context.ServerPaths;
+        Directory.CreateDirectory(paths.ConfigRoot);
+        await File.WriteAllTextAsync(paths.UserSettingsPath, $"DedicatedServerName={fixture.Registry.Slots[0].WorldGuid}");
+        using var http = new HttpClient(new SyntheticRest());
+        var manager = fixture.Env.Manager(http);
+        const string valid = "OptionSettings=(RESTAPIEnabled=True,AdminPassword=\"test\")";
+        foreach (var ambiguous in new[] { valid, "[Other]\n" + valid, WorldSection + ";" + valid,
+            WorldSection + valid + "\n" + valid, WorldSection + "OptionSettings=(AdminPassword=\"a\",adminpassword=\"b\")",
+            WorldSection + "OptionSettings=(RESTAPIEnabled=True AdminPassword=\"a\")" })
+        {
+            await File.WriteAllTextAsync(paths.SettingsPath, ambiguous);
+            var blocked = await manager.CheckStartupConfigurationAsync();
+            True(!blocked.Passed && !blocked.CanRepair, "ambiguous INI accepted");
+        }
+
+        const string prefix = "; " + valid + "\r\n" + WorldSection + "OptionSettings = ( Name = \"x,y\",Nested=(A=1,B=2),";
+        await File.WriteAllTextAsync(paths.SettingsPath, prefix + "RESTAPIEnabled=False,RESTAPIPort=9001)\r\n", System.Text.Encoding.UTF8);
+        var check = await ServerConfigurationService.InspectSetupAsync(paths);
+        Equal(9001, check.RestPort!.Value);
+        await ThrowsAsync<InvalidOperationException>(() => manager.RepairConfigurationAsync(check, 9001, ""));
+        await ThrowsAsync<InvalidOperationException>(() => manager.RepairConfigurationAsync(check, 0, "x"));
+        const string secret = "test,\"quoted\"\\secret";
+        await ServerConfigurationService.RepairSetupAsync(paths, check, 9001, secret);
+        var ready = await manager.CheckStartupConfigurationAsync();
+        True(ready.Passed && ready.HasPassword && !ready.ToString().Contains(secret), "repair failed or exposed password");
+        await manager.RepairConfigurationAsync(ready, 9002, "");
+        var bytes = await File.ReadAllBytesAsync(paths.SettingsPath);
+        True(bytes.AsSpan().StartsWith(System.Text.Encoding.UTF8.Preamble), "lost BOM");
+        var content = await File.ReadAllTextAsync(paths.SettingsPath);
+        True(content.StartsWith(prefix) && content.EndsWith(")\r\n"), "unrelated content changed");
+        Equal(secret, PalRestApiService.ReadPassword(PalWorldIniDocument.Parse(content))!);
+        Equal(2, Directory.GetFiles(paths.ConfigRoot).Length);
+        await ThrowsAsync<InvalidOperationException>(() => manager.RepairConfigurationAsync(ready, 9003, ""));
+        Equal(content, await File.ReadAllTextAsync(paths.SettingsPath));
+        var current = await manager.CheckStartupConfigurationAsync();
+        await File.WriteAllTextAsync(paths.UserSettingsPath, "DedicatedServerName=" + new string('F', 32));
+        var mismatch = await manager.CheckStartupConfigurationAsync();
+        True(!(await ServerConfigurationService.InspectSetupAsync(paths)).CanRepair, "setup ignored conflicting world");
+        True(!mismatch.Passed && !mismatch.CanRepair, "offline UID conflict ignored");
+        await ThrowsAsync<InvalidOperationException>(() => manager.RepairConfigurationAsync(current, 9003, ""));
+        Equal(content, await File.ReadAllTextAsync(paths.SettingsPath));
     });
 
     internal static Task AtomicJsonAsync() => InTempAsync(async root =>

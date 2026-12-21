@@ -113,13 +113,13 @@ public sealed class PalRestApiService(PalContext context, HttpClient httpClient)
     {
         if (!File.Exists(context.ServerPaths.SettingsPath)) throw new FileNotFoundException("找不到 PalWorldSettings.ini。", context.ServerPaths.SettingsPath);
         var writeTime = File.GetLastWriteTimeUtc(context.ServerPaths.SettingsPath);
-        if (_configuration is not null && writeTime == _configurationWriteTimeUtc) return _configuration;
+        if (_configuration is { } cached && writeTime == _configurationWriteTimeUtc) return cached;
 
         var settings = await PalWorldIniDocument.LoadAsync(context.ServerPaths.SettingsPath, cancellationToken);
-        _configuration = ReadConfiguration(settings, out var issues)
+        var configuration = ReadConfiguration(settings, out var issues)
             ?? throw new InvalidOperationException(string.Join(" ", issues));
         _configurationWriteTimeUtc = writeTime;
-        return _configuration;
+        return _configuration = configuration;
     }
 
     internal static RestConfiguration? ReadConfiguration(PalWorldIniDocument settings, out List<string> issues)
@@ -129,18 +129,32 @@ public sealed class PalRestApiService(PalContext context, HttpClient httpClient)
             !string.Equals(enabled, "True", StringComparison.OrdinalIgnoreCase))
             issues.Add("在 OptionSettings 内设置 RESTAPIEnabled=True。");
 
-        var password = settings.TryGetValue("AdminPassword", out var rawPassword)
-            ? PalWorldIniDocument.Unquote(rawPassword) : "";
-        if (string.IsNullOrWhiteSpace(password))
+        var password = ReadPassword(settings);
+        if (password is null)
             issues.Add("在 OptionSettings 内设置非空的 AdminPassword，密码用双引号括住。");
 
-        var port = 8212;
-        if (settings.TryGetValue("RESTAPIPort", out var rawPort) &&
-            (!int.TryParse(rawPort, NumberStyles.None, CultureInfo.InvariantCulture, out port) || port is < 1 or > 65535))
+        var port = ReadPort(settings);
+        if (port is null)
             issues.Add("将 RESTAPIPort 设置为 1 到 65535 之间的整数；默认是 8212。");
 
-        return issues.Count == 0 ? new RestConfiguration(password, port) : null;
+        return issues.Count == 0 ? new RestConfiguration(password!, port!.Value) : null;
     }
+
+    internal static string? ReadPassword(PalWorldIniDocument settings)
+    {
+        if (!settings.TryGetValue("AdminPassword", out var raw) || raw.Length < 2 || raw[0] != '"' || raw[^1] != '"') return null;
+        var password = PalWorldIniDocument.Unquote(raw);
+        return string.IsNullOrWhiteSpace(password) || password.Any(char.IsControl) ? null : password;
+    }
+
+    internal static int? ReadPort(PalWorldIniDocument settings)
+    {
+        if (!settings.TryGetValue("RESTAPIPort", out var rawPort)) return 8212;
+        return int.TryParse(rawPort, NumberStyles.None, CultureInfo.InvariantCulture, out var port) && port is >= 1 and <= 65535
+            ? port : null;
+    }
+
+    internal void ResetConfiguration() => _configuration = null;
 
     private static string? ReadString(JsonElement element, params string[] names)
     {

@@ -237,9 +237,14 @@ internal static partial class RegressionCases
             if (full.StartsWith(serverRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) return "palworld-volume";
             throw new InvalidOperationException("Unexpected path outside fake roots: " + full);
         }
+        var requirements = new List<long>();
         var service = new BackupService(fixture.Env.Context, fixture.Env.Processes, fixture.Env.Slots,
             fixture.Env.WorldSettings, fixture.Env.Files, fixture.Env.Log,
-            capacityProbe: (_, _) => true, volumeIdentity: LogicalVolume);
+            capacityProbe: (_, bytes) => { requirements.Add(bytes); return true; }, volumeIdentity: LogicalVolume);
+        await service.ValidateRestoreTargetAsync(fixture.Registry, fixture.Native, default);
+        Equal(2, requirements.Count);
+        var constrained = FaultyBackup(fixture, null, (_, bytes) => bytes <= requirements.Max());
+        await ThrowsAsync<IOException>(() => constrained.ValidateRestoreTargetAsync(fixture.Registry, fixture.Native, default));
         var protection = await service.RestoreAsync(fixture.Registry, fixture.Native);
         Equal("back", await File.ReadAllTextAsync(Path.Combine(fixture.World, "Level.sav")));
         True((await File.ReadAllBytesAsync(Path.Combine(fixture.World, "Players", "P1_dps.sav")))

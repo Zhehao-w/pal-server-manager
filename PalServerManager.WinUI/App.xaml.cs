@@ -110,7 +110,7 @@ public partial class App : Application
                 {
                     if (!checkConfig.IsEnabled) return;
                     checkConfig.IsEnabled = false;
-                    try { await ServerConfigurationDialog.ShowAsync(panel.XamlRoot, await ServerConfigurationService.InspectAsync(paths)); }
+                    try { await ServerConfigurationDialog.ShowAsync(panel.XamlRoot, () => ServerConfigurationService.InspectSetupAsync(paths)); }
                     catch { checkConfig.Content = "无法检查配置，点击重试"; }
                     finally { checkConfig.IsEnabled = true; }
                 };

@@ -201,7 +201,12 @@ public sealed class ServerSetupWindow : Window
                 _status.Text = "请先选择 PalServer.exe。";
                 return;
             }
-            await ServerConfigurationDialog.ShowAsync(root.XamlRoot, await ServerConfigurationService.InspectAsync(new ServerPaths(serverRoot)));
+            var paths = new ServerPaths(serverRoot);
+            var selected = SelectedServer();
+            var initializing = selected is null || (await _serverState.AssessAsync(selected)).Kind
+                is ServerStateKind.NeedsInitialization or ServerStateKind.EmptyNoWorld;
+            await ServerConfigurationDialog.ShowAsync(root.XamlRoot, () => ServerConfigurationService.InspectSetupAsync(paths),
+                initializing ? (check, port, password) => ServerConfigurationService.RepairSetupAsync(paths, check, port, password) : null);
         });
         _attach.Click += async (_, _) => await RunAsync(async () =>
         {

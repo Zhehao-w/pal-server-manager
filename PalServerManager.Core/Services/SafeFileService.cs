@@ -18,7 +18,7 @@ public sealed class SafeFileService
     public Task WriteTextAsync(string path, string value, Encoding? encoding = null, bool keepPrevious = false, CancellationToken cancellationToken = default) =>
         WriteBytesAsync(path, (encoding ?? new UTF8Encoding(false)).GetBytes(value), keepPrevious, cancellationToken);
 
-    public async Task WriteBytesAsync(string path, ReadOnlyMemory<byte> value, bool keepPrevious = false, CancellationToken cancellationToken = default, bool createOnly = false)
+    public async Task WriteBytesAsync(string path, ReadOnlyMemory<byte> value, bool keepPrevious = false, CancellationToken cancellationToken = default, bool createOnly = false, Action? beforeCommit = null)
     {
         var fullPath = Path.GetFullPath(path);
         var directory = Path.GetDirectoryName(fullPath) ?? throw new InvalidOperationException($"无法确定文件目录：{fullPath}");
@@ -38,6 +38,7 @@ public sealed class SafeFileService
                 stream.Flush(true);
             }
 
+            beforeCommit?.Invoke();
             if (!createOnly && File.Exists(fullPath))
             {
                 var previous = keepPrevious ? fullPath + ".previous" : null;

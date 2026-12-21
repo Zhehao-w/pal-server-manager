@@ -68,7 +68,7 @@ public sealed partial class SaveSelectorWindow : Window
     {
         if (ViewModel.IsBusy || sender is not Button button || !button.IsEnabled) return;
         button.IsEnabled = false;
-        try { await ServerConfigurationDialog.ShowAsync(RootGrid.XamlRoot, await _manager.CheckStartupConfigurationAsync()); }
+        try { await ServerConfigurationDialog.ShowAsync(RootGrid.XamlRoot, _manager); }
         catch { ViewModel.Feedback = "无法完成配置检查，请确认 PalServer 文件仍可访问。"; }
         finally { button.IsEnabled = true; }
     }

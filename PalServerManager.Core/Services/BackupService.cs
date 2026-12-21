@@ -446,8 +446,17 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
                 throw new InvalidOperationException("该备份没有管理器清单，无法恢复历史世界设置。");
             profile = await worldSettings.PrepareProfileSnapshotAsync(slot, manifest.WorldSettingsProfile, cancellationToken);
         }
-        EnsureCapacity(context.StatePaths.WorldBackupRoot(slot.WorldGuid), PayloadBytes(worldPath));
-        EnsureCapacity(context.ServerPaths.SaveRoot, PayloadBytes(sourcePath));
+        var protectionRoot = context.StatePaths.WorldBackupRoot(slot.WorldGuid);
+        var saveRoot = context.ServerPaths.SaveRoot;
+        var liveBytes = PayloadBytes(worldPath);
+        var candidateBytes = PayloadBytes(sourcePath);
+        if (SameVolume(protectionRoot, saveRoot))
+            EnsureCapacity(saveRoot, checked(liveBytes + candidateBytes));
+        else
+        {
+            EnsureCapacity(protectionRoot, liveBytes);
+            EnsureCapacity(saveRoot, candidateBytes);
+        }
         return (sourcePath, manifest, profile);
     }
 
@@ -511,11 +520,12 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
         await files.WriteJsonAsync(Path.Combine(destination, "manager-manifest.json"), manifest, keepPrevious: false, cancellationToken: cancellationToken);
     }
 
+    private string? Volume(string path) => volumeIdentity?.Invoke(path) ?? Path.GetPathRoot(Path.GetFullPath(path));
+    private bool SameVolume(string a, string b) => string.Equals(Volume(a), Volume(b), StringComparison.OrdinalIgnoreCase);
+
     private void MoveItem(string source, string destination)
     {
-        var sourceVolume = volumeIdentity?.Invoke(source) ?? Path.GetPathRoot(Path.GetFullPath(source));
-        var destinationVolume = volumeIdentity?.Invoke(destination) ?? Path.GetPathRoot(Path.GetFullPath(destination));
-        if (!string.Equals(sourceVolume, destinationVolume, StringComparison.OrdinalIgnoreCase))
+        if (!SameVolume(source, destination))
             throw new InvalidOperationException("禁止跨卷移动存档或保护快照；必须复制并验证。");
         if (Directory.Exists(source)) Directory.Move(source, destination);
         else File.Move(source, destination);

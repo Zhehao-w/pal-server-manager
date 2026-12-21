@@ -12,6 +12,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("first-attach cleanup", FirstAttachCleansPreservedEmptyStateAsync),
     ("recovery refuses unrelated server processes", RecoveryOwnershipAsync),
     ("1.1 REST contracts, timeout and cancellation", RestContractsAsync),
+    ("REST repair preserves unrelated settings and rejects stale or ambiguous input", RepairConfigurationAsync),
     ("launcher checks configuration before starting or touching saves", StartupConfigurationAsync),
     ("restore preflight validates before any snapshot or replacement", RestorePreflightAsync),
     ("legacy snapshot profile restores current-schema settings", LegacySnapshotProfileAsync),

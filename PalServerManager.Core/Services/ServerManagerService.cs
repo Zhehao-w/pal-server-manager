@@ -16,19 +16,39 @@ public sealed class ServerManagerService(
     public async Task<ServerConfigurationCheck> CheckStartupConfigurationAsync(CancellationToken ct = default)
     {
         var check = await ServerConfigurationService.InspectAsync(context.ServerPaths, ct);
-        if (!check.Passed) return check;
         try
         {
-            if (!(await processes.GetSnapshotAsync(ct)).IsRunning) return check;
             var registry = await slots.LoadAsync(ct);
+            var audit = await identity.AuditAsync(registry, cancellationToken: ct);
+            ct.ThrowIfCancellationRequested();
+            if (!audit.IsValid)
+            {
+                var issues = audit.Issues.Select(issue => issue.Code switch
+                {
+                    "DedicatedServerNameMismatch" or "DedicatedServerNameInvalid" => "GameUserSettings.ini 的 DedicatedServerName 缺失或与当前世界 UID 不一致。",
+                    "InterruptedOperation" => "存在未完成的存档操作，请先检查事务记录。",
+                    "ProfileIdentity" => "存档设置无效或与登记的世界 UID 不一致。",
+                    _ => "存档目录或世界 UID 与登记不一致，请检查是否有缺失或重复的世界。"
+                }).Distinct();
+                return check with { Revision = null, Issues = [.. check.Issues, .. issues] };
+            }
+            if (!check.Running) return check;
             return await ServerConfigurationService.VerifyRunningAsync(check, rest,
                 slots.GetSlot(registry, registry.ActiveSlotId).WorldGuid, ct);
         }
         catch (Exception error) when (error is not OperationCanceledException)
         {
-            return check with { ConnectionStatus = "本地文件检查已通过，但无法读取进程或当前登记的世界，未验证 REST 连接。" };
+            return check with { Revision = null, Issues = [.. check.Issues, "无法确认当前世界。请检查 DedicatedServerName、世界 UID、设置档及未完成的存档操作。"] };
         }
     }
+
+    public Task RepairConfigurationAsync(ServerConfigurationCheck check, int port, string password, CancellationToken ct = default) =>
+        RunExclusiveAsync("修复启动配置", async token =>
+        {
+            await identity.AuditOrThrowAsync(await slots.LoadAsync(token), cancellationToken: token);
+            await ServerConfigurationService.RepairAsync(context.ServerPaths, check, port, password, token);
+            rest.ResetConfiguration();
+        }, ct);
 
     public Task SaveAsync(CancellationToken ct = default) => RunExclusiveAsync("保存世界", async token =>
     { RequireRunning(); await rest.SaveAsync(token); await log.WriteAsync("World save completed.", token); }, ct);
@@ -45,6 +65,7 @@ public sealed class ServerManagerService(
     public Task RestartAsync(CancellationToken ct = default) => RunExclusiveAsync("保存并重启", async token =>
     {
         await ServerConfigurationService.RequireLaunchConfigurationAsync(context.ServerPaths, token);
+        await identity.AuditOrThrowAsync(await slots.LoadAsync(token), cancellationToken: token);
         if (!await SaveAndStopCoreAsync(token, "Server restart in 10 seconds. The world will be saved first.")) throw new InvalidOperationException("服务器没有运行，已取消重启。");
         await StartActiveTransactionalAsync(token);
     }, ct);
@@ -91,6 +112,15 @@ public sealed class ServerManagerService(
 
     public Task RunExclusiveAsync(string description, Func<CancellationToken, Task> operation, CancellationToken ct = default) =>
         RunExclusiveAsync(description, async token => { await operation(token); return true; }, ct);
+
+    private async Task TryKeepAwakeAsync(CancellationToken ct)
+    {
+        try { await keepAwake.EnsureRunningAsync(ct); }
+        catch (Exception error) when (!ct.IsCancellationRequested)
+        {
+            await log.WriteAsync($"Keep-awake unavailable: {error.Message}", ct);
+        }
+    }
 
     private Task StartActiveTransactionalAsync(CancellationToken ct) => StartTransactionalAsync(null, ct);
 
@@ -161,9 +191,9 @@ public sealed class ServerManagerService(
             }
 
             await processes.StartAsync(launch, ct);
-            await keepAwake.EnsureRunningAsync(ct);
+            await TryKeepAwakeAsync(ct);
             var info = await WaitForRestReadyAsync(TimeSpan.FromSeconds(firstLaunch ? 240 : 90), ct);
-            await keepAwake.EnsureRunningAsync(ct);
+            await TryKeepAwakeAsync(ct);
             if (!string.Equals(info.WorldGuid, target.WorldGuid, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException($"启动后的世界 UID 不匹配。预期 {target.WorldGuid}，实际 {info.WorldGuid}。");
             await journal.WriteAsync(op, "WorldVerified", ct);
@@ -250,9 +280,9 @@ public sealed class ServerManagerService(
             Directory.Move(context.ServerPaths.ActivePath, transactionOld);
             Directory.CreateDirectory(context.ServerPaths.ActivePath);
             await slots.ClearWorldGuidForGenerationAsync(ct);
-            await processes.StartAsync(launch, ct); await keepAwake.EnsureRunningAsync(ct);
+            await processes.StartAsync(launch, ct); await TryKeepAwakeAsync(ct);
             var info = await WaitForRestReadyAsync(TimeSpan.FromSeconds(120), ct);
-            await keepAwake.EnsureRunningAsync(ct);
+            await TryKeepAwakeAsync(ct);
             if (!Guid.TryParseExact(info.WorldGuid, "N", out var generatedGuid))
                 throw new InvalidOperationException("PalServer 返回的新世界 UID 无效，已拒绝注册新存档。");
             var expectedUid = generatedGuid.ToString("N").ToUpperInvariant();
