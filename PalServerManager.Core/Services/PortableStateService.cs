@@ -29,22 +29,56 @@ public sealed class PortableStateService(AppPaths legacyPaths)
     private string ChoicePath => Path.Combine(PortablePaths.InstallRoot, ".data-location.json");
     private sealed record RootPreference(int Version, string Machine, string Source, string Destination, bool UsePortable, string OtherRegistry);
 
-    public async Task<AppPaths?> ReadRememberedChoiceAsync(CancellationToken ct = default)
+    // A remembered root disappearing is different from a first launch with one data set.
+    public async Task<AppPaths?> ResolveAsync(CancellationToken ct = default)
     {
-        if (!File.Exists(ChoicePath)) return null;
-        try
+        var choice = Inspect();
+        if (File.Exists(ChoicePath))
         {
-            var value = await ReadAsync<RootPreference>(ChoicePath, ct);
-            if (value.Version != 1 || !PathComparer.Equals(value.Machine, Environment.MachineName) ||
-                !PathComparer.Equals(value.Source, Source) || !PathComparer.Equals(value.Destination, Destination))
-                return null;
-            var other = value.UsePortable ? LegacyPaths : PortablePaths;
-            return value.OtherRegistry == await RegistryFingerprintAsync(other, ct)
-                ? (value.UsePortable ? PortablePaths : LegacyPaths) : null;
+            try
+            {
+                var value = await ReadAsync<RootPreference>(ChoicePath, ct);
+                var selected = value.UsePortable ? PortablePaths : LegacyPaths;
+                if (value.Version != 1 || !HasState(selected)) return null;
+                if (choice == StateRootChoice.ExplicitChoiceRequired)
+                {
+                    if (!PathComparer.Equals(value.Machine, Environment.MachineName) ||
+                        !PathComparer.Equals(value.Source, Source) || !PathComparer.Equals(value.Destination, Destination))
+                        return null;
+                    var other = value.UsePortable ? LegacyPaths : PortablePaths;
+                    return value.OtherRegistry == await RegistryFingerprintAsync(other, ct) ? selected : null;
+                }
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
+            { return null; }
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
-        { return null; }
+        return choice switch
+        {
+            StateRootChoice.Legacy => LegacyPaths,
+            StateRootChoice.Portable => PortablePaths,
+            _ => null
+        };
     }
+
+    public async Task<string> DescribeAsync(AppPaths paths)
+    {
+        if (!HasMeaningfulData(paths.LocalStateRoot)) return "没有已保存的管理数据";
+        RejectReparse(paths.ServerRegistryPath);
+        if (!File.Exists(paths.ServerRegistryPath)) return "未找到 Servers.json，请先核对管理数据。";
+        var registry = await new ServerRegistryService(paths, _files).LoadAsync();
+        var summaries = new List<string>();
+        foreach (var server in registry.Servers)
+        {
+            var state = ServerStatePaths.ForRegisteredServer(paths, server);
+            var count = File.Exists(state.RegistryPath)
+                ? (await ReadAsync<SaveSlotRegistry>(state.RegistryPath, default)).Slots.Count : 0;
+            summaries.Add($"{server.DisplayName} · {count} 个世界");
+        }
+        var modified = File.GetLastWriteTime(paths.ServerRegistryPath);
+        return string.Join("、", summaries.DefaultIfEmpty("尚未登记服务器")) + $"\n登记表更新于 {modified:g}";
+    }
+
+    public static bool HasState(AppPaths paths) => HasMeaningfulData(paths.LocalStateRoot);
 
     public async Task RememberChoiceAsync(AppPaths active, CancellationToken ct = default)
     {
@@ -54,8 +88,13 @@ public sealed class PortableStateService(AppPaths legacyPaths)
         var portable = active == PortablePaths;
         var other = portable ? LegacyPaths : PortablePaths;
         var fingerprint = await RegistryFingerprintAsync(other, ct);
-        await _files.WriteJsonAsync(ChoicePath,
-            new RootPreference(1, Environment.MachineName, Source, Destination, portable, fingerprint), cancellationToken: ct);
+        var preference = new RootPreference(1, Environment.MachineName, Source, Destination, portable, fingerprint);
+        if (File.Exists(ChoicePath))
+        {
+            try { if (await ReadAsync<RootPreference>(ChoicePath, ct) == preference) return; }
+            catch (JsonException) { } // Replace an unreadable preference after explicit selection.
+        }
+        await _files.WriteJsonAsync(ChoicePath, preference, cancellationToken: ct);
     }
 
     public void ForgetChoice()
@@ -78,11 +117,11 @@ public sealed class PortableStateService(AppPaths legacyPaths)
     {
         var root = Normalize(chosen.LocalStateRoot);
         if (!PathComparer.Equals(root, Source) && !PathComparer.Equals(root, Destination))
-            throw new InvalidOperationException("The selected data path does not belong to this installation.");
+            throw new InvalidOperationException("请选择当前安装对应的数据目录。");
         CheckLocations();
         RejectReparse(chosen.ServerRegistryPath);
         var selected = await new ServerRegistryService(chosen, _files).LoadAsync(ct);
-        CheckGamePaths(selected.Servers);
+        CheckGamePaths(selected.Servers, root);
         ct.ThrowIfCancellationRequested();
         Directory.CreateDirectory(root);
         var probe = Path.Combine(root, $".write-test-{Guid.NewGuid():N}");
@@ -95,8 +134,8 @@ public sealed class PortableStateService(AppPaths legacyPaths)
     public async Task MigrateAsync(CancellationToken ct = default)
     {
         CheckLocations();
-        if (!HasData(Source) || HasData(Destination))
-            throw new InvalidOperationException("Migration requires existing AppData and an empty portable data folder. Nothing was merged.");
+        if (!HasMeaningfulData(Source) || HasMeaningfulData(Destination))
+            throw new InvalidOperationException("请确认旧目录有数据且便携目录没有管理数据。未合并任何文件。");
         await ValidateAsync(LegacyPaths, ct, requireStopped: true);
         RejectPending(Destination);
         var original = await ReadSnapshotAsync(Source, ct);
@@ -116,16 +155,14 @@ public sealed class PortableStateService(AppPaths legacyPaths)
             await ValidateAsync(PortablePaths with { LocalStateRoot = stage }, ct);
             if (!Same(original, await ReadSnapshotAsync(stage, ct)) ||
                 !Same(original, await ReadSnapshotAsync(Source, ct)))
-                throw new InvalidOperationException("The data changed during migration or the copy could not be verified.");
+                throw new InvalidOperationException("迁移时数据已变化或副本校验失败。");
             await _files.WriteJsonAsync(Path.Combine(stage, ReceiptName), new Receipt(1, Source, original), cancellationToken: ct);
             ct.ThrowIfCancellationRequested();
             CheckLocations();
             await ValidateAsync(LegacyPaths, ct, requireStopped: true);
             if (!Same(original, await ReadSnapshotAsync(Source, ct)))
-                throw new InvalidOperationException("Data changed before migration could be activated.");
-            if (Directory.Exists(Destination))
-                Directory.Delete(Destination, recursive: false); // Never overwrite or merge existing data.
-            Directory.Move(stage, Destination);
+                throw new InvalidOperationException("迁移完成前源数据已变化，请关闭其他写入程序后重试。");
+            Publish(stage);
         }
         finally
         {
@@ -137,13 +174,45 @@ public sealed class PortableStateService(AppPaths legacyPaths)
         }
     }
 
+    private void Publish(string stage)
+    {
+        // Move the diagnostic-only folder aside, then recheck the exact directory we moved.
+        // Never recursively delete a destination, even if it was empty during inspection.
+        if (!Directory.Exists(Destination)) { Directory.Move(stage, Destination); return; }
+        if (HasMeaningfulData(Destination)) throw new InvalidOperationException("便携目录已有数据，已取消迁移。");
+        var previous = stage + ".startup";
+        Directory.Move(Destination, previous);
+        try
+        {
+            RejectReparse(previous);
+            if (HasMeaningfulData(previous)) throw new InvalidOperationException("便携目录已变化，已取消迁移。");
+            Directory.Move(stage, Destination);
+        }
+        catch
+        {
+            if (!Directory.Exists(Destination)) Directory.Move(previous, Destination);
+            throw;
+        }
+        try
+        {
+            var logs = Path.Combine(previous, "Logs");
+            if (Directory.Exists(logs))
+            {
+                File.Delete(Path.Combine(logs, "Startup.log"));
+                Directory.Delete(logs);
+            }
+            Directory.Delete(previous);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { } // Keep unexpected files.
+    }
+
     public async Task VerifyLegacyDeletionAsync(AppPaths active, CancellationToken ct = default) =>
         _ = await InspectLegacyDeletionAsync(active, ct);
 
     private async Task<Receipt> InspectLegacyDeletionAsync(AppPaths active, CancellationToken ct)
     {
         if (!PathComparer.Equals(Normalize(active.LocalStateRoot), Destination))
-            throw new InvalidOperationException("Select portable data before removing the old AppData copy.");
+            throw new InvalidOperationException("请先选择便携数据，再清理旧副本。");
         CheckLocations();
         await ValidateAsync(LegacyPaths, ct);
         await ValidateAsync(PortablePaths, ct);
@@ -151,7 +220,7 @@ public sealed class PortableStateService(AppPaths legacyPaths)
         if (receipt.Version != 1 || !PathComparer.Equals(Source, receipt.Source) ||
             !Same(receipt.Snapshot, await ReadSnapshotAsync(Source, ct)) ||
             !Same(receipt.Snapshot, await ReadSnapshotAsync(Destination, ct, skipReceipt: true), ignoreStartupLog: true))
-            throw new InvalidOperationException("The old data or portable copy does not match the verified migration. Nothing was deleted.");
+            throw new InvalidOperationException("旧目录或便携副本已发生变化，无法确认两份数据一致，未删除任何文件。");
         return receipt;
     }
 
@@ -167,7 +236,7 @@ public sealed class PortableStateService(AppPaths legacyPaths)
         {
             if (!Same(receipt.Snapshot, await ReadSnapshotAsync(retired, ct)) ||
                 !Same(receipt.Snapshot, await ReadSnapshotAsync(Destination, ct, skipReceipt: true), ignoreStartupLog: true))
-                throw new InvalidOperationException("Data changed while preparing cleanup.");
+                throw new InvalidOperationException("清理前数据已变化。");
         }
         catch
         {
@@ -185,20 +254,20 @@ public sealed class PortableStateService(AppPaths legacyPaths)
     private void CheckLocations()
     {
         if (Overlaps(Source, Destination))
-            throw new InvalidOperationException("The old and portable Manager data locations overlap.");
+            throw new InvalidOperationException("旧目录与便携目录重叠，请将管理器移至独立目录。");
         RejectReparse(Source);
         RejectReparse(Destination);
         if (File.Exists(Source) || File.Exists(Destination))
-            throw new InvalidOperationException("A Manager data path points to a file, not a folder.");
+            throw new InvalidOperationException("数据路径指向文件，请检查目录。");
     }
 
-    private void CheckGamePaths(IEnumerable<RegisteredServer> servers)
+    private static void CheckGamePaths(IEnumerable<RegisteredServer> servers, params string[] roots)
     {
         foreach (var server in servers)
         {
             RejectReparse(server.ServerRoot);
-            if (Overlaps(Source, server.ServerRoot) || Overlaps(Destination, server.ServerRoot))
-                throw new InvalidOperationException("A Manager data folder overlaps a registered PalServer installation.");
+            if (roots.Any(root => Overlaps(root, server.ServerRoot)))
+                throw new InvalidOperationException("管理数据与 PalServer 安装目录重叠，请将管理器移至独立目录。");
         }
     }
 
@@ -208,9 +277,9 @@ public sealed class PortableStateService(AppPaths legacyPaths)
         RejectPending(root);
         RejectReparse(paths.ServerRegistryPath);
         if (!File.Exists(paths.ServerRegistryPath))
-            throw new InvalidOperationException("Servers.json is missing; existing data was kept for recovery.");
+            throw new InvalidOperationException("缺少 Servers.json，已保留现有数据，请先恢复登记表。");
         var document = await new ServerRegistryService(paths, _files).LoadAsync(ct);
-        CheckGamePaths(document.Servers);
+        CheckGamePaths(document.Servers, Source, Destination);
         foreach (var server in document.Servers)
         {
             if (requireStopped && ServerRootService.IsValidRoot(server.ServerRoot))
@@ -218,38 +287,21 @@ public sealed class PortableStateService(AppPaths legacyPaths)
                 var context = PalContext.ForRegisteredServer(paths, server);
                 var game = new ServerProcessService(context, new LoggingService(context));
                 if ((await game.GetSnapshotAsync(ct)).IsRunning)
-                    throw new InvalidOperationException("Stop the registered PalServer before migrating Manager data.");
+                    throw new InvalidOperationException("请先关闭已登记的 PalServer。");
                 RejectReparse(context.ServerPaths.SaveRoot);
                 if (Directory.Exists(context.ServerPaths.SaveRoot) &&
                     Directory.EnumerateFileSystemEntries(context.ServerPaths.SaveRoot, ".pal-*").Any())
-                    throw new InvalidOperationException("Unfinished PalServer save transactions must be recovered before migration.");
+                    throw new InvalidOperationException("存在未完成的存档操作，请先恢复再迁移。");
             }
             var state = ServerStatePaths.ForRegisteredServer(paths, server);
             if (!HasData(state.StateRoot)) continue; // Registered but not yet initialized.
+            RejectReparseTree(state.StateRoot);
             var marker = await ReadAsync<StateActivationRecord>(Path.Combine(state.StateRoot, "StateActivation.json"), ct);
             if (marker.SchemaVersion != 1 || !PathComparer.Equals(marker.ServerId, server.Id) ||
                 marker.Mode is not ("Migrated" or "NewWorld" or "AttachedExisting" or "EmptyNoWorld"))
-                throw new InvalidOperationException("A registered server has an invalid activation record.");
+                throw new InvalidOperationException("服务器激活记录无效。");
             if (marker.Mode == "EmptyNoWorld") continue;
-            var registry = await ReadAsync<SaveSlotRegistry>(state.RegistryPath, ct);
-            if (registry.Version != 2 || registry.Slots is null || !registry.Slots.Any(slot => slot.Id == registry.ActiveSlotId))
-                throw new InvalidOperationException("A registered server has an invalid world registry.");
-            await ReadAsync<ManagerSettings>(state.ManagerSettingsPath, ct);
-            await ReadAsync<PlayerActivityDocument>(state.PlayerActivityPath, ct);
-            await ReadAsync<BuildStateDocument>(state.BuildStatePath, ct);
-            var migration = await ReadAsync<JsonElement>(state.WorldSettingsMarkerPath, ct);
-            if (migration.ValueKind != JsonValueKind.Object ||
-                !migration.TryGetProperty("schemaVersion", out var version) ||
-                !version.TryGetInt32(out var schema) || schema < 1 || schema > WorldSettingsService.CurrentProfileSchema)
-                throw new InvalidOperationException("A registered server has invalid world settings state.");
-            foreach (var slot in registry.Slots)
-            {
-                var profile = await ReadAsync<WorldSettingsProfile>(state.WorldProfilePath(slot.Id), ct);
-                if (profile.SchemaVersion < 1 || profile.SchemaVersion > WorldSettingsService.CurrentProfileSchema ||
-                    profile.SlotId != slot.Id || !PathComparer.Equals(profile.WorldGuid, slot.WorldGuid) ||
-                    profile.Values is null || !Guid.TryParseExact(slot.WorldGuid, "N", out _))
-                    throw new InvalidOperationException("A registered server has an invalid world settings profile.");
-            }
+            await ServerStateService.ValidateStateAsync(state.StateRoot, server, ct, checkGameFiles: false);
         }
     }
 
@@ -258,7 +310,7 @@ public sealed class PortableStateService(AppPaths legacyPaths)
         RejectReparse(path);
         await using var stream = File.OpenRead(path);
         var result = await JsonSerializer.DeserializeAsync<T>(stream, ReadOptions, ct);
-        if (result is null) throw new InvalidOperationException($"Missing data element: {Path.GetFileName(path)}.");
+        if (result is null) throw new InvalidOperationException($"缺少数据文件 {Path.GetFileName(path)}.");
         return result;
     }
 
@@ -274,7 +326,7 @@ public sealed class PortableStateService(AppPaths legacyPaths)
             var name = Path.GetFileName(folder);
             if (name.StartsWith(".", StringComparison.Ordinal) || File.Exists(Path.Combine(folder, "PendingOperation.json")) ||
                 File.Exists(Path.Combine(folder, "PendingOperation.json.previous")))
-                throw new InvalidOperationException("Unfinished Manager state exists; recover it before migration or cleanup.");
+                throw new InvalidOperationException("管理器有未完成的操作，请先恢复再迁移或清理。");
         }
     }
 
@@ -287,9 +339,11 @@ public sealed class PortableStateService(AppPaths legacyPaths)
         {
             if (!PathComparer.Equals(Path.GetFileName(path), "Logs") || !Directory.Exists(path)) return true;
             RejectReparse(path);
-            if (Directory.EnumerateFileSystemEntries(path)
-                .Any(log => !PathComparer.Equals(Path.GetFileName(log), "Startup.log") || !File.Exists(log)))
-                return true;
+            foreach (var log in Directory.EnumerateFileSystemEntries(path))
+            {
+                RejectReparse(log);
+                if (!PathComparer.Equals(Path.GetFileName(log), "Startup.log") || !File.Exists(log)) return true;
+            }
         }
         return false;
     }
@@ -309,7 +363,7 @@ public sealed class PortableStateService(AppPaths legacyPaths)
             if (isDir) { dirs.Add(name); continue; }
             if (skipReceipt && PathComparer.Equals(name, ReceiptName)) continue;
             if (PathComparer.Equals(name, ReceiptName))
-                throw new InvalidOperationException("The old data already contains a portable migration record.");
+                throw new InvalidOperationException("旧目录已包含便携迁移记录。");
             await using var stream = File.OpenRead(path);
             files.Add(new(name, stream.Length, Convert.ToHexString(await SHA256.HashDataAsync(stream, ct))));
         }
@@ -340,7 +394,7 @@ public sealed class PortableStateService(AppPaths legacyPaths)
             {
                 var attributes = File.GetAttributes(path);
                 if ((attributes & FileAttributes.ReparsePoint) != 0)
-                    throw new InvalidOperationException("Manager data contains a link or reparse point.");
+                    throw new InvalidOperationException("数据目录包含链接或重解析点。");
                 bool directory = (attributes & FileAttributes.Directory) != 0;
                 if (directory) pending.Push(path);
                 yield return (path, directory);
@@ -355,7 +409,7 @@ public sealed class PortableStateService(AppPaths legacyPaths)
             try
             {
                 if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
-                    throw new InvalidOperationException("A Manager data path is a link or contains a reparse point.");
+                    throw new InvalidOperationException("管理数据路径包含链接或重解析点。");
             }
             catch (FileNotFoundException) { }
             catch (DirectoryNotFoundException) { }

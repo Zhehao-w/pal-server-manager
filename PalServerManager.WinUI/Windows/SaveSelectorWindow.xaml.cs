@@ -67,12 +67,18 @@ public sealed partial class SaveSelectorWindow : Window
         };
     }
 
-    private async void ShowDataLocation_Click(object sender, RoutedEventArgs e)
+    private async void OpenServerSetup_Click(object sender, RoutedEventArgs e) =>
+        await OpenSettingsAsync(() => DataLocationDialog.OpenSetupAsync(RootGrid.XamlRoot));
+
+    private async void ShowDataLocation_Click(object sender, RoutedEventArgs e) =>
+        await OpenSettingsAsync(() => _showDataLocationAsync(RootGrid.XamlRoot));
+
+    private async Task OpenSettingsAsync(Func<Task> show)
     {
         if (ViewModel.IsBusy) return;
         ViewModel.IsBusy = true;
-        try { await _showDataLocationAsync(RootGrid.XamlRoot); }
-        catch (Exception error) { ViewModel.Feedback = $"无法打开数据设置：{error.Message}"; }
+        try { await show(); }
+        catch (Exception error) { ViewModel.Feedback = $"无法完成设置：{error.Message}"; }
         finally { ViewModel.IsBusy = false; }
     }
 

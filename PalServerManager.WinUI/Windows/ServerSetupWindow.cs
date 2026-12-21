@@ -375,7 +375,7 @@ public sealed class ServerSetupWindow : Window
         _summary.Text = string.Join(Environment.NewLine, details);
         _attach.Content = "接入并继续";
         _attach.IsEnabled = check.CanAttach;
-        _attach.Visibility = check.CanAttach ? Visibility.Visible : Visibility.Collapsed;
+        _attach.Visibility = Visibility.Visible;
     }
 
     private async Task RefreshConfigSummaryAsync(string root)

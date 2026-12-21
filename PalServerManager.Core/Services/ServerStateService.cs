@@ -223,7 +223,7 @@ public sealed class ServerStateService(AppPaths app, SafeFileService files)
         if (Path.Exists(Path.Combine(context.ServerPaths.SaveRoot, active.ParkedFolder)))
             throw new InvalidOperationException("重定位目标的当前世界停放目录已占用，请先核对。");
         await new WorldIdentityAuditService(context, slots, new WorldSettingsService(context, log, files))
-            .AuditOrThrowAsync(registry, cancellationToken: cancellationToken);
+            .AuditRelocationAsync(registry, cancellationToken);
         RequireStoppedAndClean(original);
         RequireStoppedAndClean(candidate);
     }
@@ -266,7 +266,7 @@ public sealed class ServerStateService(AppPaths app, SafeFileService files)
             [new SaveSlot { Id = id, Tag = tag, WorldGuid = active.WorldGuid, ParkedFolder = parkedFolder }] };
     }
 
-    private static async Task ValidateStateAsync(string root, RegisteredServer server, CancellationToken cancellationToken)
+    internal static async Task ValidateStateAsync(string root, RegisteredServer server, CancellationToken cancellationToken, bool checkGameFiles = true)
     {
         var registry = await ReadRequiredAsync<SaveSlotRegistry>(Path.Combine(root, "SaveSlots.json"), cancellationToken);
         if (registry.Version != 2 || registry.Slots is null || registry.Slots.Count == 0 ||
@@ -282,7 +282,7 @@ public sealed class ServerStateService(AppPaths app, SafeFileService files)
             var worldRoot = slot.Id == registry.ActiveSlotId ?
                 new ServerPaths(server.ServerRoot).ActivePath :
                 Path.Combine(new ServerPaths(server.ServerRoot).SaveRoot, slot.ParkedFolder);
-            if (!File.Exists(Path.Combine(worldRoot, slot.WorldGuid, "Level.sav")))
+            if (checkGameFiles && !File.Exists(Path.Combine(worldRoot, slot.WorldGuid, "Level.sav")))
                 throw new InvalidOperationException($"存档 {slot.Id} 的世界文件不存在。");
             var profile = await ReadRequiredAsync<WorldSettingsProfile>(Path.Combine(root, "WorldSettings", $"slot-{slot.Id:D3}.json"), cancellationToken);
             if (profile.SchemaVersion is < 1 or > WorldSettingsService.CurrentProfileSchema ||

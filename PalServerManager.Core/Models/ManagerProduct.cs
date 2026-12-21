@@ -2,5 +2,5 @@ namespace HaoHaoTianTian.PalHR.Models;
 
 public static class ManagerProduct
 {
-    public const string Version = "2.7.1";
+    public const string Version = "2.8.0";
 }

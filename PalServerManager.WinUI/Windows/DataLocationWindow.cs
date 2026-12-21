@@ -12,6 +12,8 @@ namespace HaoHaoTianTian.PalHR.Windows;
 internal sealed class DataLocationWindow : Window
 {
     private readonly TaskCompletionSource<AppPaths?> _choice = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly CheckBox _remember = new() { Content = "记住此次选择", IsChecked = true };
+    public bool Remember => _remember.IsChecked == true;
     public XamlRoot XamlRoot => ((FrameworkElement)Content).XamlRoot;
 
     internal DataLocationWindow(PortableStateService storage)
@@ -23,7 +25,11 @@ internal sealed class DataLocationWindow : Window
         var panel = new StackPanel { Spacing = 12, Padding = new Thickness(24) };
         panel.Children.Add(new TextBlock { Text = "选择管理器数据", FontSize = 23,
             FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
-        panel.Children.Add(DataLocationDialog.Line("发现两份管理器数据。本次只使用你选择的一份，不会合并、覆盖或自动清理另一份。"));
+        var both = storage.Inspect() == StateRootChoice.ExplicitChoiceRequired;
+        panel.Children.Add(DataLocationDialog.Line(both
+            ? "发现两份管理器数据。请选择要使用的一份，两份数据不会合并。"
+            : "上次的数据目录缺失或无法确认。请退出并恢复原目录，或明确选择下方目录继续，旧副本可能已过期。"));
+        panel.Children.Add(_remember);
         panel.Children.Add(Choice("便携数据", storage.PortablePaths));
         panel.Children.Add(Choice("旧版 AppData 数据", storage.LegacyPaths));
         Content = new ScrollViewer { Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
@@ -33,12 +39,21 @@ internal sealed class DataLocationWindow : Window
 
         Border Choice(string title, AppPaths paths)
         {
-            var button = new Button { Content = "使用" + title };
+            var available = PortableStateService.HasState(paths);
+            var button = new Button { Content = available ? "使用" + title : "新建便携数据",
+                IsEnabled = available || (paths == storage.PortablePaths && !PortableStateService.HasState(storage.LegacyPaths)) };
             button.Click += (_, _) => _choice.TrySetResult(paths);
             var card = new StackPanel { Padding = new Thickness(14), Spacing = 8 };
             card.Children.Add(new TextBlock { Text = title, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
             card.Children.Add(DataLocationDialog.Line(paths.LocalStateRoot, selectable: true));
-            card.Children.Add(button);
+            var summary = DataLocationDialog.Line("正在读取…");
+            card.Children.Add(summary);
+            summary.Loaded += async (_, _) =>
+            {
+                try { summary.Text = await storage.DescribeAsync(paths); }
+                catch { summary.Text = "无法读取登记信息，请检查此目录。"; }
+            };
+            if (button.IsEnabled) card.Children.Add(button);
             return new Border { Style = (Style)Application.Current.Resources["GroupedSurfaceStyle"], Child = card };
         }
     }
@@ -54,22 +69,22 @@ internal static class DataLocationDialog
         var panel = new StackPanel { Spacing = 10, MaxWidth = 520 };
         panel.Children.Add(Line(legacyActive ? "本次正在使用旧版 AppData 数据。" : "本次正在使用便携数据。"));
         panel.Children.Add(Line(active.LocalStateRoot, selectable: true));
-        var canMigrate = legacyActive && storage.Inspect() == StateRootChoice.Legacy;
+        var both = storage.Inspect() == StateRootChoice.ExplicitChoiceRequired;
+        var canMigrate = legacyActive && !both && PortableStateService.HasState(active);
         if (canMigrate)
         {
-            panel.Children.Add(Line("正常关闭所有已登记的 PalServer 后，可以把设置档、日志和历史备份复制到下方目录。迁移会保留旧源，重开管理器后再选择便携数据。"));
+            panel.Children.Add(Line("正常关闭所有已登记的 PalServer 后，可以把设置档、日志和历史备份复制到下方目录。迁移会保留旧副本，完成后可重启管理器切换目录。"));
             panel.Children.Add(Line(storage.PortablePaths.LocalStateRoot, selectable: true));
         }
         else if (legacyActive)
         {
-            panel.Children.Add(Line("已存在另一份便携数据，不会写入或覆盖。请重开后明确选择要用的目录。"));
+            panel.Children.Add(Line("已存在另一份便携数据。要切换目录，请先取消记忆，再重开管理器。"));
         }
         else
         {
             panel.Children.Add(Line("换电脑时，关闭 PalServer 和管理器后，复制整个管理器目录（包含 Data）和整个 PalServer 目录。"));
         }
 
-        var both = storage.Inspect() == StateRootChoice.ExplicitChoiceRequired;
         if (both)
         {
             var feedback = Line("");
@@ -103,14 +118,41 @@ internal static class DataLocationDialog
             } } };
         var progressTask = progress.ShowAsync();
         string result;
+        var migrated = false;
         try
         {
             await Task.Run(() => storage.MigrateAsync());
-            result = "已复制并校验便携数据，旧目录仍保留。退出并重新打开管理器，选择「使用便携数据」。请勿同时继续改动旧副本。";
+            migrated = true;
+            result = "已复制并校验便携数据，旧目录仍保留。建议立即重启管理器。继续使用旧目录产生的改动不会同步到便携副本。";
         }
         catch (Exception error) { result = $"迁移未完成，仍使用旧目录：{error.Message}"; }
         finally { progress.Hide(); await progressTask; }
-        await new ContentDialog { XamlRoot = root, Title = "迁移结果", Content = Line(result), CloseButtonText = "知道了" }.ShowAsync();
+        var finish = new ContentDialog { XamlRoot = root, Title = "迁移结果", Content = Line(result),
+            PrimaryButtonText = migrated ? "重启并使用便携数据" : "", CloseButtonText = migrated ? "稍后重启" : "关闭" };
+        if (await finish.ShowAsync() == ContentDialogResult.Primary)
+        {
+            await storage.EnsureWritableAsync(storage.PortablePaths);
+            await storage.RememberChoiceAsync(storage.PortablePaths);
+            await RestartAsync(root, "");
+        }
+    }
+
+    internal static async Task OpenSetupAsync(XamlRoot root, bool scheduled = false)
+    {
+        var warning = scheduled ? "当前预约将取消。" : "";
+        if (await ManagerDialogs.ConfirmAsync(root, "重启管理器并进入设置",
+            $"可以重新定位或接入服务器。仅重启管理器，不会关闭 PalServer。{warning}"))
+            await RestartAsync(root, "--setup");
+    }
+
+    private static async Task RestartAsync(XamlRoot root, string args)
+    {
+        // A successful restart exits this process without returning.
+        try { Microsoft.Windows.AppLifecycle.AppInstance.Restart(args); }
+        catch (Exception error) { System.Diagnostics.Debug.WriteLine(error.Message); }
+        await new ContentDialog { XamlRoot = root, Title = "无法自动重启",
+            Content = Line(args == "" ? "请手动重开管理器以使用便携数据。" : "请关闭管理器并使用 --setup 参数启动。"),
+            CloseButtonText = "关闭" }.ShowAsync();
     }
 
     // Only invoked for the explicitly selected portable root, before its first

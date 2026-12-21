@@ -142,12 +142,18 @@ public sealed partial class MainWindow : Window
         return await dialog.ShowAsync() switch { ContentDialogResult.Primary => UpdateProtectionDecision.SnapshotAndStart, ContentDialogResult.Secondary => UpdateProtectionDecision.StartOnly, _ => UpdateProtectionDecision.Cancel };
     }
 
-    private async void OpenDataLocation_Click(object sender, RoutedEventArgs e)
+    private async void OpenServerSetup_Click(object sender, RoutedEventArgs e) =>
+        await OpenSettingsAsync(() => DataLocationDialog.OpenSetupAsync(RootGrid.XamlRoot, ViewModel.HasSchedule));
+
+    private async void OpenDataLocation_Click(object sender, RoutedEventArgs e) =>
+        await OpenSettingsAsync(() => _showDataLocationAsync(RootGrid.XamlRoot));
+
+    private async Task OpenSettingsAsync(Func<Task> show)
     {
         if (ViewModel.IsBusy) return;
         ViewModel.IsBusy = true;
-        try { await _showDataLocationAsync(RootGrid.XamlRoot); }
-        catch (Exception error) { ViewModel.StatusMessage = $"无法打开数据设置：{error.Message}"; }
+        try { await show(); }
+        catch (Exception error) { ViewModel.StatusMessage = $"无法完成设置：{error.Message}"; }
         finally { ViewModel.IsBusy = false; }
     }
 

@@ -66,21 +66,20 @@ The **检查启动配置** button is available during server setup, in the world
 
 See Pocketpair’s [dedicated server settings](https://docs.palworldgame.com/settings-and-operation/configuration/) for background.
 
-## What's new in 2.7.1
+## What's new in 2.8.0
 
-- Added the launcher’s local configuration check and guidance.
-- A restore validates the selected backup before stopping a running server, then validates again before replacing save data. Older snapshot profiles retain their archived values and use the current profile only for settings introduced after the archived schema.
-- Failed world creation preserves any profile it did not create. Historical backup JSON no longer blocks normal startup; the selected archive is checked at restore time.
-- Monitoring retries after a failed first refresh, and the dashboard reports actual KeepAwake confirmation rather than assuming a running server is protected. Atomic file writes release their lock even if temporary-file cleanup fails.
+- Check the server, active world and launch settings separately before attaching.
+- Move Manager data to a portable folder and relocate an existing server without creating a new registration. Supported older profiles are checked in memory and upgraded during normal startup.
+- Open **管理设置** in the world picker or dashboard for **服务器设置…** and **数据位置…**.
 
 ## Data location and moving to another PC
 
 New setups store Manager state in `Data\` next to the application. It includes registrations, per-world settings, logs and Manager snapshots. Existing installations keep using `%LOCALAPPDATA%\PalServerManager` until you explicitly migrate.
 
-- Stop all registered PalServers. In setup or the world picker, open **数据位置… → 迁移到便携目录**. It copies and verifies the data without changing game files or deleting the old copy. If the copy is interrupted, keep the source and retry; two existing data sets are never merged. The Manager remembers an explicit choice for this installation and asks again if the other registration changes; **数据位置… → 下次重新选择数据目录** clears the choice.
-- Reopen Manager and choose **使用便携数据**. If the migration is still verifiable, you can keep the old copy (the default) or choose **验证旧副本…** and separately confirm permanent deletion of the displayed AppData directory, including its old backups. Cleanup refuses when verification fails. It does not delete the current Data or any PalServer files. To try later, open **数据位置… → 验证旧副本…** in portable mode.
+- Stop all registered PalServers. In setup, open **数据位置… → 迁移到便携目录**. It copies and verifies the data without changing game files or deleting the old copy. If the copy is interrupted, keep the source and retry; two existing data sets are never merged. When prompted, compare server names, world counts and registry timestamps. Leave **记住此次选择** checked to save the choice for this installation. If the remembered folder disappears, restore it or explicitly select another copy. If the other registration changes, Manager asks again. **数据位置… → 下次重新选择数据目录** clears the choice.
+- Choose **重启并使用便携数据**, or reopen Manager and choose **使用便携数据**. Changes to the old folder after migration are not synchronized. If the migration is still verifiable, you can keep the old copy (the default) or choose **验证旧副本…** and separately confirm permanent deletion of the displayed AppData directory, including its old backups. Cleanup refuses when verification fails. It does not delete the current Data or any PalServer files. To try later, open **数据位置… → 验证旧副本…** in portable mode.
 - For later moves, exit Manager and stop PalServer, then copy **both complete folders**: the Manager folder (including `Data\`) and the PalServer folder (including `Pal\Saved`). Don't move a server mid-transaction. When updating the Manager ZIP, keep your existing `Data\`.
-- If the PalServer location changes, choose **重新定位…** and select its new `PalServer.exe`. Manager checks the worlds before updating the path and retains the original registration. If the old path is still reachable on the same PC, don't start that copy by accident: close Manager, then run `PalServerManager.WinUI.exe --setup` to choose **重新定位…** before using the new copy.
+- If the PalServer location changes, choose **重新定位…** and select its new `PalServer.exe`. Manager checks the worlds before updating the path and retains the original registration. If the old path is still reachable, use **管理设置 → 服务器设置…** before starting the server, or launch `PalServerManager.WinUI.exe --setup` directly.
 
 If you only have an existing PalServer folder and **no** Manager data, use **接入并继续** to register its current world first. Then import any additional copied slots. Where safe, the Manager adopts copied canonical folders such as `0 - Slot NNN - <tag>` in place.
 
@@ -96,7 +95,7 @@ When a managed settings profile takes precedence, `WorldOption.sav` or `WorldOpt
 
 ## Palworld 1.1
 
-The manager targets the [1.1.0 dedicated server guide](https://docs.palworldgame.com/). REST compatibility is checked with synthetic responses. Before upgrading a live world, stop PalServer and back up both `PalServer/Pal/Saved` and `%LOCALAPPDATA%\PalServerManager` independently. Test a copy on Windows through start, save, shutdown and reload.
+The manager targets the [1.1.0 dedicated server guide](https://docs.palworldgame.com/). REST compatibility is checked with synthetic responses. Before upgrading a live world, stop PalServer and back up both `PalServer/Pal/Saved` and the active Manager data folder shown under **数据位置…** (`Data\` or `%LOCALAPPDATA%\PalServerManager`) independently. Test a copy on Windows through start, save, shutdown and reload.
 
 Version detection now includes the Shipping binaries. Expect a one-time snapshot prompt for each existing world, and another after a restore. The game version comes from REST after launch. A snapshot restores world data, not server binaries.
 

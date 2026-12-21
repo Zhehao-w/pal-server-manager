@@ -40,29 +40,27 @@ public partial class App : Application
         {
             var safeFiles = new SafeFileService();
             var storage = new PortableStateService(AppPaths.ForCurrentInstall());
-            var source = storage.Inspect();
-            AppPaths appPaths;
-            if (source == StateRootChoice.ExplicitChoiceRequired)
+            var appPaths = await storage.ResolveAsync();
+            if (appPaths is null)
             {
-                var selected = await storage.ReadRememberedChoiceAsync();
-                if (selected is null)
-                {
-                    dataChoice = new DataLocationWindow(storage);
-                    selected = await dataChoice.ChooseAsync();
-                    if (selected is null) return;
-                }
-                appPaths = selected;
+                dataChoice = new DataLocationWindow(storage);
+                appPaths = await dataChoice.ChooseAsync();
+                if (appPaths is null) return;
             }
-            else appPaths = source == StateRootChoice.Legacy ? storage.LegacyPaths : storage.PortablePaths;
+            var automatic = dataChoice is null;
             activeData = appPaths;
             await storage.EnsureWritableAsync(appPaths);
             if (dataChoice is not null)
             {
-                try { await storage.RememberChoiceAsync(appPaths); }
+                try
+                {
+                    if (dataChoice.Remember) await storage.RememberChoiceAsync(appPaths);
+                    else storage.ForgetChoice();
+                }
                 catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
                 {
                     await new ContentDialog { XamlRoot = dataChoice.XamlRoot, Title = "已选用本次数据目录",
-                        Content = DataLocationDialog.Line("无法保存本次选择，重开时会再次询问。"),
+                        Content = DataLocationDialog.Line("无法更新目录偏好，请检查管理器所在目录的写入权限。"),
                         CloseButtonText = "继续" }.ShowAsync();
                 }
                 await DataLocationDialog.OfferOldCopyCleanupAsync(dataChoice.XamlRoot, storage, appPaths);
@@ -87,6 +85,13 @@ public partial class App : Application
                 var finalAssessment = await serverState.AssessAsync(registered);
                 if (finalAssessment.Kind != ServerStateKind.Ready)
                     throw new InvalidOperationException(finalAssessment.Message);
+            }
+            if (automatic && storage.Inspect() != StateRootChoice.ExplicitChoiceRequired)
+            {
+                // Remember automatic first-time setup only once it has real state.
+                try { await storage.RememberChoiceAsync(appPaths); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
+                { System.Diagnostics.Debug.WriteLine(error.Message); }
             }
             var context = new ServerRootService().CreateRegisteredContext(appPaths, registered!);
             selectedPaths = context.ServerPaths;
