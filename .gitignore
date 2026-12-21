@@ -33,6 +33,7 @@
 **/Data/
 **/.data-migration-*/
 **/.portable-migration.json
+**/.data-location.json
 **/SaveGames/
 **/Servers/
 **/SaveBackups/

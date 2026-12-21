@@ -15,15 +15,17 @@ public sealed partial class MainWindow : Window
 {
     public MainViewModel ViewModel { get; }
     private readonly StartupChoice? _startupChoice;
+    private readonly Func<XamlRoot, Task> _showDataLocationAsync;
     private readonly ServerManagerService _manager;
     private readonly AppWindow _appWindow;
     private bool _initialized;
     private bool _allowClose;
 
-    public MainWindow(MainViewModel viewModel, WorldSettingsService worldSettings, ServerManagerService manager, StartupChoice? startupChoice = null)
+    public MainWindow(MainViewModel viewModel, WorldSettingsService worldSettings, ServerManagerService manager, StartupChoice? startupChoice, Func<XamlRoot, Task> showDataLocationAsync)
     {
         ViewModel = viewModel;
         _startupChoice = startupChoice;
+        _showDataLocationAsync = showDataLocationAsync;
         _manager = manager;
         InitializeComponent();
         VersionRun.Text = $"v{App.Version}";
@@ -138,6 +140,15 @@ public sealed partial class MainWindow : Window
             DefaultButton = ContentDialogButton.Primary
         };
         return await dialog.ShowAsync() switch { ContentDialogResult.Primary => UpdateProtectionDecision.SnapshotAndStart, ContentDialogResult.Secondary => UpdateProtectionDecision.StartOnly, _ => UpdateProtectionDecision.Cancel };
+    }
+
+    private async void OpenDataLocation_Click(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel.IsBusy) return;
+        ViewModel.IsBusy = true;
+        try { await _showDataLocationAsync(RootGrid.XamlRoot); }
+        catch (Exception error) { ViewModel.StatusMessage = $"无法打开数据设置：{error.Message}"; }
+        finally { ViewModel.IsBusy = false; }
     }
 
     private async void CheckStartupConfiguration_Click(object sender, RoutedEventArgs e)

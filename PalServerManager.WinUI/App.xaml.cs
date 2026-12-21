@@ -44,16 +44,29 @@ public partial class App : Application
             AppPaths appPaths;
             if (source == StateRootChoice.ExplicitChoiceRequired)
             {
-                dataChoice = new DataLocationWindow(storage);
-                var selected = await dataChoice.ChooseAsync();
-                if (selected is null) return;
+                var selected = await storage.ReadRememberedChoiceAsync();
+                if (selected is null)
+                {
+                    dataChoice = new DataLocationWindow(storage);
+                    selected = await dataChoice.ChooseAsync();
+                    if (selected is null) return;
+                }
                 appPaths = selected;
             }
             else appPaths = source == StateRootChoice.Legacy ? storage.LegacyPaths : storage.PortablePaths;
             activeData = appPaths;
             await storage.EnsureWritableAsync(appPaths);
             if (dataChoice is not null)
+            {
+                try { await storage.RememberChoiceAsync(appPaths); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
+                {
+                    await new ContentDialog { XamlRoot = dataChoice.XamlRoot, Title = "已选用本次数据目录",
+                        Content = DataLocationDialog.Line("无法保存本次选择，重开时会再次询问。"),
+                        CloseButtonText = "继续" }.ShowAsync();
+                }
                 await DataLocationDialog.OfferOldCopyCleanupAsync(dataChoice.XamlRoot, storage, appPaths);
+            }
             StartupDiagnosticsService.Write(appPaths);
             Task ShowDataLocationAsync(XamlRoot root) => DataLocationDialog.ShowAsync(root, storage, appPaths);
             var serverRegistry = new ServerRegistryService(appPaths, safeFiles);
@@ -113,7 +126,7 @@ public partial class App : Application
 
             }
             var viewModel = new MainViewModel(context, processes, rest, slots, backups, roster, manager, new SettingsService(context, safeFiles), worldSettings, keepAwake);
-            MainWindow = new MainWindow(viewModel, worldSettings, manager, startupChoice);
+            MainWindow = new MainWindow(viewModel, worldSettings, manager, startupChoice, ShowDataLocationAsync);
             MainWindow.Activate();
             dataChoice?.Close();
             selector?.Dismiss();

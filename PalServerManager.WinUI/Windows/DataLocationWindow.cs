@@ -69,10 +69,31 @@ internal static class DataLocationDialog
             panel.Children.Add(Line("换电脑时，关闭 PalServer 和管理器后，复制整个管理器目录（包含 Data）和整个 PalServer 目录。"));
         }
 
+        var both = storage.Inspect() == StateRootChoice.ExplicitChoiceRequired;
+        if (both)
+        {
+            var feedback = Line("");
+            var reset = new Button { Content = "下次重新选择数据目录" };
+            reset.Click += (_, _) =>
+            {
+                try { storage.ForgetChoice(); feedback.Text = "重开管理器后会重新询问。本次数据目录不变。"; }
+                catch (Exception error) { feedback.Text = $"无法取消记忆：{error.Message}"; }
+            };
+            panel.Children.Add(reset);
+            panel.Children.Add(feedback);
+        }
+
         var dialog = new ContentDialog { XamlRoot = root, Title = "数据位置", Content = panel,
-            PrimaryButtonText = canMigrate ? "迁移到便携目录" : "", CloseButtonText = "关闭",
-            DefaultButton = ContentDialogButton.Close };
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+            PrimaryButtonText = canMigrate ? "迁移到便携目录" : "",
+            SecondaryButtonText = !legacyActive && storage.CanOfferLegacyDeletion ? "验证旧副本…" : "",
+            CloseButtonText = "关闭", DefaultButton = ContentDialogButton.Close };
+        var choice = await dialog.ShowAsync();
+        if (choice == ContentDialogResult.Secondary)
+        {
+            await OfferOldCopyCleanupAsync(root, storage, active, verifyImmediately: true);
+            return;
+        }
+        if (choice != ContentDialogResult.Primary) return;
 
         var progress = new ContentDialog { XamlRoot = root, Title = "正在迁移并校验数据",
             Content = new StackPanel { Spacing = 12, Children =
@@ -94,16 +115,19 @@ internal static class DataLocationDialog
 
     // Only invoked for the explicitly selected portable root, before its first
     // startup log/operation changes the verified copy.
-    internal static async Task OfferOldCopyCleanupAsync(XamlRoot root, PortableStateService storage, AppPaths active)
+    internal static async Task OfferOldCopyCleanupAsync(XamlRoot root, PortableStateService storage, AppPaths active, bool verifyImmediately = false)
     {
         if (active != storage.PortablePaths || !storage.CanOfferLegacyDeletion) return;
         var path = storage.LegacyPaths.LocalStateRoot;
-        var panel = new StackPanel { Spacing = 10, MaxWidth = 520 };
-        panel.Children.Add(Line("已选择便携数据。旧目录可以继续保留；只有确认它仍与迁移记录一致时才可清理。"));
-        panel.Children.Add(Line(path, selectable: true));
-        var dialog = new ContentDialog { XamlRoot = root, Title = "保留还是清理旧副本？", Content = panel,
-            SecondaryButtonText = "验证旧副本…", CloseButtonText = "保留并继续", DefaultButton = ContentDialogButton.Close };
-        if (await dialog.ShowAsync() != ContentDialogResult.Secondary) return;
+        if (!verifyImmediately)
+        {
+            var panel = new StackPanel { Spacing = 10, MaxWidth = 520 };
+            panel.Children.Add(Line("已选择便携数据。旧目录可以继续保留；只有确认它仍与迁移记录一致时才可清理。"));
+            panel.Children.Add(Line(path, selectable: true));
+            var dialog = new ContentDialog { XamlRoot = root, Title = "保留还是清理旧副本？", Content = panel,
+                SecondaryButtonText = "验证旧副本…", CloseButtonText = "保留并继续", DefaultButton = ContentDialogButton.Close };
+            if (await dialog.ShowAsync() != ContentDialogResult.Secondary) return;
+        }
         var check = new ContentDialog { XamlRoot = root, Title = "正在校验两份数据",
             Content = new ProgressRing { IsActive = true } };
         var checkTask = check.ShowAsync();
@@ -114,7 +138,7 @@ internal static class DataLocationDialog
         if (failure is not null)
         {
             await new ContentDialog { XamlRoot = root, Title = "已保留旧目录",
-                Content = Line(failure.Message), CloseButtonText = "继续" }.ShowAsync();
+                Content = Line($"{failure.Message}\n\n新旧两份仍保留。请先核对便携设置和备份，不确定时继续保留；若服务器仍在运行，请关服后重试。"), CloseButtonText = "继续" }.ShowAsync();
             return;
         }
         if (!await ManagerDialogs.ConfirmAsync(root, "永久删除旧 AppData 副本",

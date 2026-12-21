@@ -40,6 +40,15 @@ internal static partial class RegressionCases
         Directory.Delete(interrupted);
         await service.MigrateAsync();
         Equal(StateRootChoice.ExplicitChoiceRequired, service.Inspect());
+        True(await service.ReadRememberedChoiceAsync() is null, "competing roots chosen silently");
+        await service.RememberChoiceAsync(service.PortablePaths);
+        Equal(service.PortablePaths, (await service.ReadRememberedChoiceAsync())!);
+        var oldRegistry = await File.ReadAllTextAsync(app.ServerRegistryPath);
+        await File.WriteAllTextAsync(app.ServerRegistryPath, oldRegistry + Environment.NewLine);
+        True(await service.ReadRememberedChoiceAsync() is null, "choice reused after counterpart registry changed");
+        await File.WriteAllTextAsync(app.ServerRegistryPath, oldRegistry);
+        service.ForgetChoice();
+        True(await service.ReadRememberedChoiceAsync() is null, "explicit reset retained old choice");
         True(service.CanOfferLegacyDeletion, "verified migration not available for manual cleanup");
         var expectedCopy = SnapshotFiles(service.PortablePaths.LocalStateRoot);
         True(expectedCopy.Remove(".portable-migration.json"), "migration receipt missing");

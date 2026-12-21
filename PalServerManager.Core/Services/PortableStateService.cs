@@ -24,6 +24,54 @@ public sealed class PortableStateService(AppPaths legacyPaths)
         return legacy ? portable ? StateRootChoice.ExplicitChoiceRequired : StateRootChoice.Legacy : StateRootChoice.Portable;
     }
 
+    // The choice is tied to this installation and this counterpart, not a
+    // global default that can silently choose another data set after copying the ZIP.
+    private string ChoicePath => Path.Combine(PortablePaths.InstallRoot, ".data-location.json");
+    private sealed record RootPreference(int Version, string Machine, string Source, string Destination, bool UsePortable, string OtherRegistry);
+
+    public async Task<AppPaths?> ReadRememberedChoiceAsync(CancellationToken ct = default)
+    {
+        if (!File.Exists(ChoicePath)) return null;
+        try
+        {
+            var value = await ReadAsync<RootPreference>(ChoicePath, ct);
+            if (value.Version != 1 || !PathComparer.Equals(value.Machine, Environment.MachineName) ||
+                !PathComparer.Equals(value.Source, Source) || !PathComparer.Equals(value.Destination, Destination))
+                return null;
+            var other = value.UsePortable ? LegacyPaths : PortablePaths;
+            return value.OtherRegistry == await RegistryFingerprintAsync(other, ct)
+                ? (value.UsePortable ? PortablePaths : LegacyPaths) : null;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
+        { return null; }
+    }
+
+    public async Task RememberChoiceAsync(AppPaths active, CancellationToken ct = default)
+    {
+        if (active != PortablePaths && active != LegacyPaths)
+            throw new InvalidOperationException("只能为本次安装保存数据目录选择。");
+        RejectReparse(ChoicePath);
+        var portable = active == PortablePaths;
+        var other = portable ? LegacyPaths : PortablePaths;
+        var fingerprint = await RegistryFingerprintAsync(other, ct);
+        await _files.WriteJsonAsync(ChoicePath,
+            new RootPreference(1, Environment.MachineName, Source, Destination, portable, fingerprint), cancellationToken: ct);
+    }
+
+    public void ForgetChoice()
+    {
+        RejectReparse(ChoicePath);
+        if (File.Exists(ChoicePath)) File.Delete(ChoicePath);
+    }
+
+    private static async Task<string> RegistryFingerprintAsync(AppPaths paths, CancellationToken ct)
+    {
+        RejectReparse(paths.ServerRegistryPath);
+        if (!File.Exists(paths.ServerRegistryPath)) return "missing";
+        await using var stream = File.OpenRead(paths.ServerRegistryPath);
+        return Convert.ToHexString(await SHA256.HashDataAsync(stream, ct));
+    }
+
     public bool CanOfferLegacyDeletion => Directory.Exists(Source) && File.Exists(Path.Combine(Destination, ReceiptName));
 
     public async Task EnsureWritableAsync(AppPaths chosen, CancellationToken ct = default)
