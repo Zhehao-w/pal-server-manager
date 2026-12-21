@@ -121,11 +121,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         IsBusy = true;
         try
         {
-            await LoadInitialSettingsAsync(token);
-            _registry = await _slots.LoadAsync(token);
-            UpdateSlotIdentity();
-            ServerIdentity = $"{await _rest.GetConfiguredServerNameAsync(_lifetime.Token)} · 服务器版本待连接";
-            await RefreshAllAsync(token);
+            await ReloadAsync(token);
             StatusMessage = IsServerRunning ? "服务器状态已连接。" : "服务器当前未运行。";
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
@@ -195,13 +191,15 @@ public partial class MainViewModel : ObservableObject, IDisposable
         finally { IsBusy = false; }
     }
 
-    private async Task ReloadAsync()
+    private Task ReloadAsync() => ReloadAsync(_lifetime.Token);
+
+    private async Task ReloadAsync(CancellationToken token)
     {
-        await LoadInitialSettingsAsync(_lifetime.Token);
-        _registry = await _slots.LoadAsync(_lifetime.Token);
+        await LoadInitialSettingsAsync(token);
+        _registry = await _slots.LoadAsync(token);
         UpdateSlotIdentity();
         ForceRefreshDue();
-        await RefreshAllAsync(_lifetime.Token);
+        await RefreshAllAsync(token);
     }
 
     [RelayCommand]
