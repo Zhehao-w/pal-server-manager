@@ -103,6 +103,7 @@
           <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
           <StackPanel Orientation="Horizontal" Spacing="12" VerticalAlignment="Center">
             <ProgressRing Width="20" Height="20" IsActive="{x:Bind ViewModel.IsBusy, Mode=OneWay}" />
+            <Button Content="检查启动配置" Click="CheckStartupConfiguration_Click" Style="{StaticResource CompactPalButtonStyle}" />
             <Button Content="回档当前世界并启动…" Command="{x:Bind ViewModel.RollbackCommand}" Style="{StaticResource CompactPalButtonStyle}" />
             <TextBlock Text="{x:Bind ViewModel.Feedback, Mode=OneWay}" ToolTipService.ToolTip="{x:Bind ViewModel.Feedback, Mode=OneWay}" Foreground="{StaticResource PalMutedTextBrush}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" MaxWidth="290" FontSize="12" />
           </StackPanel>

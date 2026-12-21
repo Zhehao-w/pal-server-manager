@@ -347,15 +347,34 @@ public sealed class WorldSettingsService(PalContext context, LoggingService log,
 
     public string GetProfilePath(int slotId) => context.StatePaths.WorldProfilePath(slotId);
 
-    public async Task RestoreProfileSnapshotAsync(SaveSlot slot, WorldSettingsProfile profile, CancellationToken cancellationToken = default)
+    internal async Task<WorldSettingsProfile> PrepareProfileSnapshotAsync(SaveSlot slot, WorldSettingsProfile profile, CancellationToken cancellationToken)
     {
         if (profile.SlotId != slot.Id || !string.Equals(profile.WorldGuid, slot.WorldGuid, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("历史世界设置不属于当前存档。");
-        profile.SchemaVersion = CurrentProfileSchema;
-        profile.Tag = slot.Tag;
-        profile.UpdatedAtUtc = DateTimeOffset.UtcNow;
-        profile.Values = FilterValues(profile.Values, ProfileDefinitions);
-        ValidateProfileValues(profile.Values);
+        if (profile.SchemaVersion is < 1 or > CurrentProfileSchema || profile.Values is null)
+            throw new InvalidOperationException("不支持该历史世界设置版本，或清单缺少设置值。");
+
+        var values = FilterValues(new Dictionary<string, string>(profile.Values, StringComparer.OrdinalIgnoreCase), ProfileDefinitions);
+        var missingNewKeys = ProfileKeysAddedAfter(profile.SchemaVersion).Where(key => !values.ContainsKey(key)).ToArray();
+        if (missingNewKeys.Length > 0)
+        {
+            // The old snapshot could not contain these settings. Preserve the active
+            // world's current values instead of introducing new defaults on restore.
+            var current = await LoadProfileAsync(slot.Id, slot.WorldGuid, cancellationToken);
+            foreach (var key in missingNewKeys) values[key] = current.Values[key];
+        }
+        // A setting already required by the old schema must still be present and valid.
+        return NewProfile(slot.Id, slot.WorldGuid, slot.Tag, values);
+    }
+
+    public async Task RestoreProfileSnapshotAsync(SaveSlot slot, WorldSettingsProfile profile, CancellationToken cancellationToken = default)
+    {
+        var prepared = await PrepareProfileSnapshotAsync(slot, profile, cancellationToken);
+        await WritePreparedProfileSnapshotAsync(slot, prepared, cancellationToken);
+    }
+
+    internal async Task WritePreparedProfileSnapshotAsync(SaveSlot slot, WorldSettingsProfile profile, CancellationToken cancellationToken)
+    {
         await WriteProfileAtomicAsync(GetProfilePath(slot.Id), profile, cancellationToken, overwrite: true);
         await log.WriteAsync($"Restored historical world-settings profile for save {slot.Id} from a manager snapshot.", cancellationToken);
     }
@@ -430,9 +449,7 @@ public sealed class WorldSettingsService(PalContext context, LoggingService log,
                 continue;
             }
             var previousSchema = profile.SchemaVersion;
-            var keysToAdd = previousSchema == 1
-                ? GuildLifecycleKeys.Concat(ProfileSchema3Keys).ToArray()
-                : ProfileSchema3Keys;
+            var keysToAdd = ProfileKeysAddedAfter(previousSchema);
             currentUpgradeValues ??= await ReadValuesAsync(
                 context.ServerPaths.SettingsPath,
                 ProfileDefinitions.Where(item => GuildLifecycleKeys.Contains(item.Key, StringComparer.OrdinalIgnoreCase) ||
@@ -449,14 +466,18 @@ public sealed class WorldSettingsService(PalContext context, LoggingService log,
         }
     }
 
+    private static IEnumerable<string> ProfileKeysAddedAfter(int schema) => schema switch
+    {
+        1 => GuildLifecycleKeys.Concat(ProfileSchema3Keys),
+        2 => ProfileSchema3Keys,
+        _ => []
+    };
+
     public static void ValidateProfileValues(IReadOnlyDictionary<string, string> values) =>
         WorldSettingsValueValidator.ValidateProfile(values);
 
-    private Task WriteProfileAtomicAsync(string path, WorldSettingsProfile profile, CancellationToken cancellationToken, bool overwrite)
-    {
-        if (!overwrite && File.Exists(path)) throw new IOException($"文件已存在：{path}");
-        return files.WriteJsonAsync(path, profile, JsonOptions, keepPrevious: overwrite, cancellationToken: cancellationToken);
-    }
+    private Task WriteProfileAtomicAsync(string path, WorldSettingsProfile profile, CancellationToken cancellationToken, bool overwrite) =>
+        files.WriteJsonAsync(path, profile, JsonOptions, keepPrevious: overwrite, cancellationToken: cancellationToken, createOnly: !overwrite);
 
     private Task WriteBytesAtomicAsync(string path, byte[] content, CancellationToken cancellationToken) =>
         files.WriteBytesAsync(path, content, keepPrevious: true, cancellationToken: cancellationToken);

@@ -96,6 +96,8 @@ public sealed class ServerSetupWindow : Window
         var stateButtons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
         stateButtons.Children.Add(_attach);
         stateButtons.Children.Add(_refresh);
+        var checkConfig = new Button { Content = "检查启动配置", Style = Style("CompactPalButtonStyle") };
+        stateButtons.Children.Add(checkConfig);
         var stateGroup = new StackPanel { Spacing = 10, Padding = new Thickness(14, 12, 14, 12) };
         stateGroup.Children.Add(_status);
         stateGroup.Children.Add(new Border { Height = 1, Background = Brush("PalHairlineBrush"), Margin = new Thickness(0, 2, 0, 2) });
@@ -191,6 +193,16 @@ public sealed class ServerSetupWindow : Window
             if (!_busy && selected is not null) _completion.TrySetResult(selected);
         };
         _refresh.Click += async (_, _) => await RunAsync(AssessSelectedAsync);
+        checkConfig.Click += async (_, _) => await RunAsync(async () =>
+        {
+            var serverRoot = SelectedServer()?.ServerRoot ?? _pendingRoot;
+            if (serverRoot is null)
+            {
+                _status.Text = "请先选择 PalServer.exe。";
+                return;
+            }
+            await ServerConfigurationDialog.ShowAsync(root.XamlRoot, await ServerConfigurationService.InspectAsync(new ServerPaths(serverRoot)));
+        });
         _attach.Click += async (_, _) => await RunAsync(async () =>
         {
             if (_document.Servers.Count == 0)

@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Text.Json;
 using HaoHaoTianTian.PalHR.Models;
 using HaoHaoTianTian.PalHR.Services;
@@ -63,6 +64,94 @@ internal static partial class RegressionCases
         await File.WriteAllTextAsync(Path.Combine(snapshot.Path, "WorldOption.sav"), "corrupt");
         await ThrowsAsync<InvalidOperationException>(() => backupService.RestoreAsync(registry, snapshot));
     });
+
+    internal static Task RestorePreflightAsync() => InTempAsync(async root =>
+    {
+        var (env, registry, world, native) = await CreateRestoreFixtureAsync(root);
+        var slot = registry.Slots[0];
+        Directory.CreateDirectory(env.Context.ServerPaths.ConfigRoot);
+        await File.WriteAllTextAsync(env.Context.ServerPaths.UserSettingsPath, $"DedicatedServerName={slot.WorldGuid}");
+        var snapshot = await env.Backups.CreatePreUpdateSnapshotAsync(registry, slot.Id, "steam:preflight");
+        await env.Backups.ValidateRestoreTargetAsync(registry, snapshot, CancellationToken.None);
+        await File.WriteAllTextAsync(Path.Combine(snapshot.Path, "Level.sav"), "corrupt but nonempty");
+        using var http = new HttpClient(new SyntheticRest());
+        var manager = env.Manager(http);
+        await ThrowsAsync<InvalidOperationException>(() => manager.RestoreBackupAsync(slot.Id, snapshot, false));
+        // A snapshot changed after preflight is also rejected by the restore entry point.
+        await ThrowsAsync<InvalidOperationException>(() => env.Backups.RestoreAsync(registry, snapshot));
+        await ThrowsAsync<InvalidOperationException>(() => manager.RestoreBackupAsync(slot.Id,
+            native with { RestoreWorldSettings = true }, false));
+        Equal("live", await File.ReadAllTextAsync(Path.Combine(world, "Level.sav")));
+        True(!File.Exists(env.Context.StatePaths.PendingOperationPath), "invalid backup began restore transaction");
+        True(!(await env.Backups.ListAsync(registry)).Any(x => x.Kind == BackupKind.Protection), "invalid backup created protection snapshot");
+    });
+
+    internal static async Task LegacySnapshotProfileAsync()
+    {
+        foreach (var schema in new[] { 1, 2 })
+        {
+            await InTempAsync(async root =>
+            {
+                var (env, registry, world, _) = await CreateRestoreFixtureAsync(root);
+                var slot = registry.Slots[0];
+                Directory.CreateDirectory(env.Context.ServerPaths.ConfigRoot);
+                await File.WriteAllTextAsync(env.Context.ServerPaths.UserSettingsPath, $"DedicatedServerName={slot.WorldGuid}");
+                var snapshot = await env.Backups.CreatePreUpdateSnapshotAsync(registry, slot.Id, "steam:legacy");
+                var manifestPath = Path.Combine(snapshot.Path, "manager-manifest.json");
+                var manifest = JsonSerializer.Deserialize<SnapshotManifest>(await File.ReadAllBytesAsync(manifestPath),
+                    SafeFileService.DefaultJsonOptions)!;
+                var historical = manifest.WorldSettingsProfile!;
+                historical.SchemaVersion = schema;
+                historical.Values["DayTimeSpeedRate"] = "3";
+                historical.Values.Remove("AutoSaveSpan");
+                historical.Values.Remove("DropItemMaxNum");
+                historical.Values.Remove("DropItemAliveMaxHours");
+                historical.Values.Remove("BuildObjectHpRate");
+                if (schema == 1)
+                {
+                    historical.Values.Remove("bAutoResetGuildNoOnlinePlayers");
+                    historical.Values.Remove("AutoResetGuildTimeNoOnlinePlayers");
+                    historical.Values.Remove("AutoTransferMasterCheckIntervalSeconds");
+                    historical.Values.Remove("AutoTransferMasterThresholdDays");
+                }
+
+                async Task WriteHistoricalManifestAsync()
+                {
+                    manifest.WorldSettingsProfileHash = Convert.ToHexString(SHA256.HashData(
+                        JsonSerializer.SerializeToUtf8Bytes(historical, SafeFileService.DefaultJsonOptions)));
+                    await env.Files.WriteJsonAsync(manifestPath, manifest, keepPrevious: false);
+                }
+
+                var current = await env.WorldSettings.LoadProfileAsync(slot.Id, slot.WorldGuid);
+                current.Values["BuildObjectHpRate"] = "2";
+                current.Values["bAutoResetGuildNoOnlinePlayers"] = "True";
+                await env.Files.WriteJsonAsync(env.WorldSettings.GetProfilePath(slot.Id), current);
+                await File.WriteAllTextAsync(Path.Combine(world, "Level.sav"), "live changed");
+                var chosen = snapshot with { RestoreWorldSettings = true };
+                using var http = new HttpClient(new SyntheticRest());
+                var manager = env.Manager(http);
+
+                // Schema migration must not silently fill a setting already required by the historical schema.
+                historical.Values.Remove("DayTimeSpeedRate");
+                await WriteHistoricalManifestAsync();
+                await ThrowsAsync<InvalidOperationException>(() => manager.RestoreBackupAsync(slot.Id, chosen, false));
+                Equal("live changed", await File.ReadAllTextAsync(Path.Combine(world, "Level.sav")));
+
+                historical.Values["DayTimeSpeedRate"] = "3";
+                await WriteHistoricalManifestAsync();
+                var archiveBefore = await File.ReadAllBytesAsync(manifestPath);
+                await manager.RestoreBackupAsync(slot.Id, chosen, false);
+                var restored = await env.WorldSettings.LoadProfileAsync(slot.Id, slot.WorldGuid);
+                Equal("live", await File.ReadAllTextAsync(Path.Combine(world, "Level.sav")));
+                Equal(WorldSettingsService.CurrentProfileSchema, restored.SchemaVersion);
+                Equal("3", restored.Values["DayTimeSpeedRate"]);
+                Equal("2", restored.Values["BuildObjectHpRate"]);
+                Equal(schema == 1 ? "True" : "False", restored.Values["bAutoResetGuildNoOnlinePlayers"]);
+                var archiveAfter = await File.ReadAllBytesAsync(manifestPath);
+                True(archiveBefore.SequenceEqual(archiveAfter), "historical backup was modified");
+            });
+        }
+    }
 
     internal static async Task SnapshotFailureAsync()
     {

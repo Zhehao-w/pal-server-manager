@@ -116,17 +116,30 @@ public sealed class PalRestApiService(PalContext context, HttpClient httpClient)
         if (_configuration is not null && writeTime == _configurationWriteTimeUtc) return _configuration;
 
         var settings = await PalWorldIniDocument.LoadAsync(context.ServerPaths.SettingsPath, cancellationToken);
-        if (!settings.TryGetValue("RESTAPIEnabled", out var enabled) || !string.Equals(enabled, "True", StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("REST API 未启用。请设置 RESTAPIEnabled=True 并重启服务器。");
-        var password = PalWorldIniDocument.Unquote(settings.GetRequiredValue("AdminPassword"));
-        if (password.Length == 0) throw new InvalidOperationException("请设置 AdminPassword。");
+        _configuration = ReadConfiguration(settings, out var issues)
+            ?? throw new InvalidOperationException(string.Join(" ", issues));
+        _configurationWriteTimeUtc = writeTime;
+        return _configuration;
+    }
+
+    internal static RestConfiguration? ReadConfiguration(PalWorldIniDocument settings, out List<string> issues)
+    {
+        issues = [];
+        if (!settings.TryGetValue("RESTAPIEnabled", out var enabled) ||
+            !string.Equals(enabled, "True", StringComparison.OrdinalIgnoreCase))
+            issues.Add("在 OptionSettings 内设置 RESTAPIEnabled=True。");
+
+        var password = settings.TryGetValue("AdminPassword", out var rawPassword)
+            ? PalWorldIniDocument.Unquote(rawPassword) : "";
+        if (string.IsNullOrWhiteSpace(password))
+            issues.Add("在 OptionSettings 内设置非空的 AdminPassword，密码用双引号括住。");
+
         var port = 8212;
         if (settings.TryGetValue("RESTAPIPort", out var rawPort) &&
             (!int.TryParse(rawPort, NumberStyles.None, CultureInfo.InvariantCulture, out port) || port is < 1 or > 65535))
-            throw new InvalidOperationException("RESTAPIPort 必须在 1 到 65535 之间。");
-        _configuration = new RestConfiguration(password, port);
-        _configurationWriteTimeUtc = writeTime;
-        return _configuration;
+            issues.Add("将 RESTAPIPort 设置为 1 到 65535 之间的整数；默认是 8212。");
+
+        return issues.Count == 0 ? new RestConfiguration(password, port) : null;
     }
 
     private static string? ReadString(JsonElement element, params string[] names)

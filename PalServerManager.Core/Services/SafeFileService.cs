@@ -9,16 +9,16 @@ public sealed class SafeFileService
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> Gates = new(StringComparer.OrdinalIgnoreCase);
     public static readonly JsonSerializerOptions DefaultJsonOptions = new() { WriteIndented = true };
 
-    public async Task WriteJsonAsync<T>(string path, T value, JsonSerializerOptions? options = null, bool keepPrevious = false, CancellationToken cancellationToken = default)
+    public async Task WriteJsonAsync<T>(string path, T value, JsonSerializerOptions? options = null, bool keepPrevious = false, CancellationToken cancellationToken = default, bool createOnly = false)
     {
         var bytes = JsonSerializer.SerializeToUtf8Bytes(value, options ?? DefaultJsonOptions);
-        await WriteBytesAsync(path, bytes, keepPrevious, cancellationToken);
+        await WriteBytesAsync(path, bytes, keepPrevious, cancellationToken, createOnly);
     }
 
     public Task WriteTextAsync(string path, string value, Encoding? encoding = null, bool keepPrevious = false, CancellationToken cancellationToken = default) =>
         WriteBytesAsync(path, (encoding ?? new UTF8Encoding(false)).GetBytes(value), keepPrevious, cancellationToken);
 
-    public async Task WriteBytesAsync(string path, ReadOnlyMemory<byte> value, bool keepPrevious = false, CancellationToken cancellationToken = default)
+    public async Task WriteBytesAsync(string path, ReadOnlyMemory<byte> value, bool keepPrevious = false, CancellationToken cancellationToken = default, bool createOnly = false)
     {
         var fullPath = Path.GetFullPath(path);
         var directory = Path.GetDirectoryName(fullPath) ?? throw new InvalidOperationException($"无法确定文件目录：{fullPath}");
@@ -38,21 +38,26 @@ public sealed class SafeFileService
                 stream.Flush(true);
             }
 
-            if (File.Exists(fullPath))
+            if (!createOnly && File.Exists(fullPath))
             {
                 var previous = keepPrevious ? fullPath + ".previous" : null;
                 File.Replace(temporary, fullPath, previous, true);
             }
             else
             {
-                File.Move(temporary, fullPath);
+                File.Move(temporary, fullPath, overwrite: false);
             }
             temporary = null;
         }
         finally
         {
-            if (temporary is not null && File.Exists(temporary)) File.Delete(temporary);
-            gate.Release();
+            try
+            {
+                if (temporary is not null) File.Delete(temporary);
+            }
+            catch (IOException) { } // Stale temp cleanup can retry; preserve the original write error.
+            catch (UnauthorizedAccessException) { }
+            finally { gate.Release(); }
         }
     }
 

@@ -30,7 +30,7 @@ public partial class MainViewModel
 
     private async Task RunMonitorAsync(CancellationToken cancellationToken)
     {
-        var recoveringFromFailure = false;
+        var recoveringFromFailure = OperationFailed;
         while (!cancellationToken.IsCancellationRequested)
         {
             try
@@ -39,6 +39,12 @@ public partial class MainViewModel
                 if (now >= _nextMonitorCycle && !IsBusy)
                 {
                     _nextMonitorCycle = now.AddSeconds(10);
+                    await LoadInitialSettingsAsync(cancellationToken);
+                    if (_registry is null)
+                    {
+                        _registry = await _slots.LoadAsync(cancellationToken);
+                        UpdateSlotIdentity();
+                    }
                     if (now >= _nextProcess) await RefreshProcessAsync(now, cancellationToken);
                     if (now >= _nextDisk) await RefreshDiskAsync(cancellationToken);
                     if (IsServerRunning)
@@ -76,13 +82,20 @@ public partial class MainViewModel
         {
             IsServerRunning = false;
             ServerState = "状态未知";
+            PowerState = "";
             _shutdown.ResetIdle();
             throw;
         }
         var wasRunning = IsServerRunning;
         IsServerRunning = snapshot.IsRunning;
         ServerState = snapshot.IsRunning ? "运行中" : "已关闭";
-        PowerState = snapshot.IsRunning ? "允许息屏 · 阻止睡眠" : "";
+        if (snapshot.IsRunning)
+        {
+            try { await _keepAwake.EnsureRunningAsync(cancellationToken); }
+            catch (Exception error) when (error is not OperationCanceledException) { /* show unconfirmed below; do not abort REST polling */ }
+            PowerState = _keepAwake.IsProtectionActive ? "允许息屏 · 阻止睡眠" : "防睡眠未确认 · 将重试";
+        }
+        else PowerState = "";
         Memory = snapshot.IsRunning ? $"{snapshot.MemoryMb:N0} MB" : "-";
         if (_previousProcess is { } previous && _previousProcessAt is { } previousAt && snapshot.IsRunning)
         {
@@ -98,7 +111,6 @@ public partial class MainViewModel
 
         if (snapshot.IsRunning && !wasRunning)
         {
-            await _keepAwake.EnsureRunningAsync(cancellationToken);
             _nextInfo = _nextMetrics = _nextPlayers = DateTimeOffset.MinValue;
             _shutdown.ResetIdle();
         }

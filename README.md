@@ -51,9 +51,27 @@ Official release archives are framework-dependent Windows x64 builds produced by
 3. Select your server's `PalServer.exe` (or use **Auto Detect**).
 4. For an existing server, choose **接入并继续** (“Attach and continue”) to attach its current `SaveGames\0` world in place.
 5. Import any additional saves you want to manage.
-6. Select a world, then start and manage the server.
+6. Use **检查启动配置** (“Check launch configuration”), fix any reported issue, then select a world and start the server.
 
 If PalServer has not created a world yet, start it once outside the Manager, wait for the first save, stop it, and then recheck in the Manager.
+
+## Launch configuration and REST
+
+The **检查启动配置** button is available during server setup, in the world picker, and in the main window. It checks the selected local installation and reports specific problems without changing files. Manager-initiated launches, including restart and restore-and-start, also check configuration before changing saves or shutting down a running server. An offline pass is not a successful launch. When the selected managed server is already running, the main-window check also tries its local REST `info` endpoint and matches the returned world UID.
+
+1. Stop PalServer normally and keep a copy of your existing `Pal\Saved\Config\WindowsServer\PalWorldSettings.ini`.
+2. Use **用记事本打开配置** or open that INI yourself. For a new installation with no settings file, copy `DefaultPalWorldSettings.ini` from the PalServer directory to `Pal\Saved\Config\WindowsServer\PalWorldSettings.ini`; do not replace an existing file with the template. Let the server generate `GameUserSettings.ini` and its first save before setup, if needed.
+3. In the existing `OptionSettings=(...)` line under `[/Script/Pal.PalGameWorldSettings]`, set `RESTAPIEnabled=True`, set a nonempty double-quoted `AdminPassword` of your own, and set `RESTAPIPort=8212` or another unused TCP port. Update existing keys instead of adding duplicates. Save the file, recheck, and start the server to load the changes. If the connection test reports an authentication failure on a running server, make sure it was restarted after the last INI edit.
+4. The Manager connects to `127.0.0.1`. Do not forward or expose the REST port to the internet. The check never modifies firewall settings or displays the password.
+
+See Pocketpair’s [dedicated server settings](https://docs.palworldgame.com/settings-and-operation/configuration/) for background.
+
+## What's new in 2.7.1
+
+- Added the launcher’s local configuration check and guidance.
+- A restore validates the selected backup before stopping a running server, then validates again before replacing save data. Older snapshot profiles retain their archived values and use the current profile only for settings introduced after the archived schema.
+- Failed world creation preserves any profile it did not create. Historical backup JSON no longer blocks normal startup; the selected archive is checked at restore time.
+- Monitoring retries after a failed first refresh, and the dashboard reports actual KeepAwake confirmation rather than assuming a running server is protected. Atomic file writes release their lock even if temporary-file cleanup fails.
 
 ## Migrating an Existing Server
 

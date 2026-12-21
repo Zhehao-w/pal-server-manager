@@ -37,6 +37,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private int _playersFailures;
     private bool _hasRestSuccess;
     private bool _initializingSettings;
+    private bool _settingsReady;
+    private bool _initialized;
     private long _settingsWriteRevision;
 
     public MainViewModel(
@@ -113,30 +115,51 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     public async Task InitializeAsync()
     {
+        if (_initialized) return;
+        _initialized = true;
+        var token = _lifetime.Token;
         IsBusy = true;
         try
         {
-            _initializingSettings = true;
-            var saved = await _settings.LoadAsync(_lifetime.Token);
+            await LoadInitialSettingsAsync(token);
+            _registry = await _slots.LoadAsync(token);
+            UpdateSlotIdentity();
+            ServerIdentity = $"{await _rest.GetConfiguredServerNameAsync(_lifetime.Token)} · 服务器版本待连接";
+            await RefreshAllAsync(token);
+            StatusMessage = IsServerRunning ? "服务器状态已连接。" : "服务器当前未运行。";
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception exception)
+        {
+            ShowError($"初始化刷新失败，将自动重试：{exception.Message}");
+            RestState = "不可用";
+            ForceRefreshDue();
+            _nextMonitorCycle = DateTimeOffset.Now.AddSeconds(1);
+        }
+        finally
+        {
+            IsBusy = false;
+            if (!token.IsCancellationRequested)
+            {
+                _ = RunMonitorAsync(token);
+                _ = RunAutomationClockAsync(token);
+            }
+        }
+    }
+
+    private async Task LoadInitialSettingsAsync(CancellationToken token)
+    {
+        if (_settingsReady) return;
+        _initializingSettings = true;
+        try
+        {
+            var saved = await _settings.LoadAsync(token);
             IdleShutdownEnabled = saved.IdleShutdownEnabled;
             IdleShutdownMinutes = saved.IdleShutdownMinutes;
             IdleShutdownPowerOff = false;
-            _initializingSettings = false;
-            _registry = await _slots.LoadAsync(_lifetime.Token);
-            UpdateSlotIdentity();
-            ServerIdentity = $"{await _rest.GetConfiguredServerNameAsync(_lifetime.Token)} · 服务器版本待连接";
-            await RefreshAllAsync(_lifetime.Token);
-            StatusMessage = IsServerRunning ? "服务器状态已连接。" : "服务器当前未运行。";
-            _ = RunMonitorAsync(_lifetime.Token);
-            _ = RunAutomationClockAsync(_lifetime.Token);
+            _settingsReady = true;
         }
-        catch (Exception exception)
-        {
-            _initializingSettings = false;
-            ShowError($"初始化失败：{exception.Message}");
-            RestState = "不可用";
-        }
-        finally { IsBusy = false; }
+        finally { _initializingSettings = false; }
     }
 
     public async Task ExecuteStartupChoiceAsync(StartupChoice choice)
@@ -174,6 +197,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     private async Task ReloadAsync()
     {
+        await LoadInitialSettingsAsync(_lifetime.Token);
         _registry = await _slots.LoadAsync(_lifetime.Token);
         UpdateSlotIdentity();
         ForceRefreshDue();

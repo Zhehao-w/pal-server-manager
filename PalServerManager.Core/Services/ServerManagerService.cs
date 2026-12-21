@@ -13,6 +13,23 @@ public sealed class ServerManagerService(
     public Func<SaveSlot, string, string?, Task<UpdateProtectionDecision>>? ResolveUpdateProtectionAsync { get; set; }
     public bool IsBusy => _operationGate.CurrentCount == 0;
 
+    public async Task<ServerConfigurationCheck> CheckStartupConfigurationAsync(CancellationToken ct = default)
+    {
+        var check = await ServerConfigurationService.InspectAsync(context.ServerPaths, ct);
+        if (!check.Passed) return check;
+        try
+        {
+            if (!(await processes.GetSnapshotAsync(ct)).IsRunning) return check;
+            var registry = await slots.LoadAsync(ct);
+            return await ServerConfigurationService.VerifyRunningAsync(check, rest,
+                slots.GetSlot(registry, registry.ActiveSlotId).WorldGuid, ct);
+        }
+        catch (Exception error) when (error is not OperationCanceledException)
+        {
+            return check with { ConnectionStatus = "本地文件检查已通过，但无法读取进程或当前登记的世界，未验证 REST 连接。" };
+        }
+    }
+
     public Task SaveAsync(CancellationToken ct = default) => RunExclusiveAsync("保存世界", async token =>
     { RequireRunning(); await rest.SaveAsync(token); await log.WriteAsync("World save completed.", token); }, ct);
 
@@ -27,6 +44,7 @@ public sealed class ServerManagerService(
     public Task ForceStopAsync(CancellationToken ct = default) => RunExclusiveAsync("不保存强制关服", token => processes.ForceStopAsync(token), ct);
     public Task RestartAsync(CancellationToken ct = default) => RunExclusiveAsync("保存并重启", async token =>
     {
+        await ServerConfigurationService.RequireLaunchConfigurationAsync(context.ServerPaths, token);
         if (!await SaveAndStopCoreAsync(token, "Server restart in 10 seconds. The world will be saved first.")) throw new InvalidOperationException("服务器没有运行，已取消重启。");
         await StartActiveTransactionalAsync(token);
     }, ct);
@@ -46,14 +64,16 @@ public sealed class ServerManagerService(
             if (current.ActiveSlotId != expectedSlotId)
                 throw new InvalidOperationException("当前存档已变化，请重新选择备份。");
             await identity.AuditOrThrowAsync(current, cancellationToken: token);
-            backups.ValidateRestoreTarget(current, backup);
             return current;
         }
 
         var registry = await CheckTargetAsync();
         var wasRunning = processes.GetSnapshot().IsRunning;
+        if (restartAfterRestore || wasRunning)
+            await ServerConfigurationService.RequireLaunchConfigurationAsync(context.ServerPaths, token);
         if (wasRunning)
         {
+            await Task.Run(() => backups.ValidateRestoreTargetAsync(registry, backup, token), token);
             await SaveAndStopCoreAsync(token);
             registry = await CheckTargetAsync();
         }
@@ -77,6 +97,7 @@ public sealed class ServerManagerService(
     private async Task StartTransactionalAsync(int? slotId, CancellationToken ct)
     {
         processes.RequireStopped();
+        await ServerConfigurationService.RequireLaunchConfigurationAsync(context.ServerPaths, ct);
         var registry = await slots.LoadAsync(ct);
         await identity.AuditOrThrowAsync(registry, cancellationToken: ct);
         var current = slots.GetSlot(registry, registry.ActiveSlotId);
@@ -196,10 +217,14 @@ public sealed class ServerManagerService(
     {
         var validatedTag = SaveSlotService.ValidateTag(tag);
         if (processes.GetSnapshot().IsRunning) throw new InvalidOperationException("创建新存档前必须关闭服务器。");
+        await ServerConfigurationService.RequireLaunchConfigurationAsync(context.ServerPaths, ct);
         var registry = await slots.LoadAsync(ct);
         await identity.AuditOrThrowAsync(registry, cancellationToken: ct);
         var current = slots.GetSlot(registry, registry.ActiveSlotId);
         var newId = registry.NextSlotId; while (registry.Slots.Any(slot => slot.Id == newId)) newId++;
+        var profilePath = worldSettings.GetProfilePath(newId);
+        if (File.Exists(profilePath) || Directory.Exists(profilePath))
+            throw new IOException($"新存档 {newId} 的世界设置路径已存在，已保留原有内容。请先检查该 profile。");
         var parkedName = SaveSlotService.NewParkedFolderName(newId, validatedTag);
         var newParked = PathSafety.RequireInside(context.ServerPaths.SaveRoot, Path.Combine(context.ServerPaths.SaveRoot, parkedName));
         var currentParked = Path.Combine(context.ServerPaths.SaveRoot, current.ParkedFolder);
@@ -214,6 +239,7 @@ public sealed class ServerManagerService(
         var userIni = await File.ReadAllBytesAsync(context.ServerPaths.UserSettingsPath, ct);
         using var launch = new ServerProcessService.Launch();
         processes.RequireStopped();
+        var createdProfile = false;
         var op = new PendingOperation { Type = "CreateAndStart", FromSlot = current.Id, FromWorldUid = current.WorldGuid, ToSlot = newId };
         await journal.WriteAsync(op, "Prepared", ct);
         try
@@ -238,6 +264,7 @@ public sealed class ServerManagerService(
             var generatedUid = slots.DiscoverActiveWorldGuid();
             if (!string.Equals(info.WorldGuid, generatedUid, StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException($"新世界的 REST UID {info.WorldGuid} 与磁盘 UID {generatedUid} 不一致。");
             await worldSettings.CommitNewWorldProfileAsync(newId, generatedUid, validatedTag, values, ct);
+            createdProfile = true;
             Directory.Move(transactionOld, currentParked);
             registry.Slots.Add(new SaveSlot { Id = newId, Tag = validatedTag, ParkedFolder = parkedName, WorldGuid = generatedUid, CreatedAtUtc = DateTimeOffset.UtcNow.ToString("O") });
             registry.ActiveSlotId = newId; registry.NextSlotId = newId + 1;
@@ -251,7 +278,7 @@ public sealed class ServerManagerService(
         {
             var recovery = new List<Exception>();
             await RecoverCreateAndStartAsync(newId, transactionOld, currentParked, originalRegistry, runtimeIni, userIni,
-                originalBuildState, recovery, launch);
+                originalBuildState, recovery, createdProfile, launch);
             if (recovery.Count == 0) journal.Complete();
             if (recovery.Count > 0)
                 throw new AggregateException("新世界创建失败，且旧世界未能完全自动恢复；事务记录已保留。", new[] { originalError }.Concat(recovery));
@@ -268,6 +295,7 @@ public sealed class ServerManagerService(
         byte[] userIni,
         byte[]? originalBuildState,
         List<Exception> recovery,
+        bool createdProfile,
         ServerProcessService.Launch? launch = null)
     {
         try { await processes.StopLaunchAsync(launch); }
@@ -305,8 +333,11 @@ public sealed class ServerManagerService(
         }
         catch (Exception error) { recovery.Add(error); }
         await RestoreOptionalFileAsync(context.StatePaths.BuildStatePath, originalBuildState, recovery);
-        try { worldSettings.DeleteProfileIfExists(newSlotId); }
-        catch (Exception error) { recovery.Add(error); }
+        if (createdProfile)
+        {
+            try { worldSettings.DeleteProfileIfExists(newSlotId); }
+            catch (Exception error) { recovery.Add(error); }
+        }
         try
         {
             var restored = await slots.LoadAsync(CancellationToken.None);

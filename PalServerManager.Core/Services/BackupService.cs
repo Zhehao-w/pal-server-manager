@@ -48,12 +48,9 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
     public async Task<string> RestoreAsync(SaveSlotRegistry registry, BackupEntry backup, CancellationToken cancellationToken = default)
     {
         if (processes.GetSnapshot().IsRunning) throw new InvalidOperationException("回档前必须先关闭服务器。");
-        if (File.Exists(context.StatePaths.PendingOperationPath)) throw new InvalidOperationException("存在未完成的存档事务，已拒绝回档。");
-        slots.ValidateSlot(registry, registry.ActiveSlotId);
+        var (sourcePath, manifest, profile) = await PrepareRestoreAsync(registry, backup, cancellationToken);
         var worldGuid = slots.GetSlot(registry, registry.ActiveSlotId).WorldGuid;
         var worldPath = GetActiveWorldPath(registry);
-        var sourcePath = ValidateSource(worldPath, worldGuid, backup);
-        ValidateSnapshotManifest(sourcePath, registry, registry.ActiveSlotId, required: backup.Kind != BackupKind.Native);
         var protectionRoot = PathSafety.RequireInside(context.StatePaths.BackupRoot, context.StatePaths.WorldBackupRoot(worldGuid));
         checkpoint?.Invoke(BackupCheckpoint.BeforeProtection, worldPath);
         var protectionPath = await CreateVerifiedSnapshotAsync(registry, registry.ActiveSlotId, worldPath, protectionRoot,
@@ -81,6 +78,7 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
             CopyPayload(sourcePath, candidate, cancellationToken);
             checkpoint?.Invoke(BackupCheckpoint.AfterCopyBeforeVerify, candidate);
             VerifyPayload(sourcePath, candidate);
+            if (manifest is not null) ValidateManifestPayload(manifest, candidate);
             VerifyPayload(worldPath, protectionPath);
             await journal.WriteAsync(operation, "CandidateVerified", cancellationToken);
             processes.RequireStopped();
@@ -104,7 +102,8 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
                 checkpoint?.Invoke(BackupCheckpoint.DuringRestore, name);
             }
             VerifyPayload(sourcePath, worldPath);
-            if (backup.RestoreWorldSettings) await RestoreProfileFromManifestAsync(registry, sourcePath, cancellationToken);
+            if (profile is not null)
+                await worldSettings.WritePreparedProfileSnapshotAsync(slots.GetSlot(registry, registry.ActiveSlotId), profile, cancellationToken);
             await new PalServerBuildService(context, files).InvalidateAsync(worldGuid, cancellationToken);
             await journal.WriteAsync(operation, "WorldVerified", cancellationToken);
         }
@@ -351,13 +350,13 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
             throw new InvalidOperationException("快照文件数量或 SHA-256 校验不匹配；原存档未被替换。");
     }
 
-    private void ValidateSnapshotManifest(string path, SaveSlotRegistry registry, int slotId, bool required)
+    private SnapshotManifest? ValidateSnapshotManifest(string path, SaveSlotRegistry registry, int slotId, bool required)
     {
         var manifestPath = Path.Combine(path, "manager-manifest.json");
         if (!File.Exists(manifestPath))
         {
             if (required) throw new InvalidOperationException("管理器备份缺少清单。");
-            return;
+            return null;
         }
         var manifest = JsonSerializer.Deserialize<SnapshotManifest>(File.ReadAllBytes(manifestPath), SafeFileService.DefaultJsonOptions)
             ?? throw new InvalidOperationException("管理器备份清单为空。");
@@ -370,6 +369,12 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
             throw new InvalidOperationException("备份清单的世界设置校验失败。");
         if (manifest.WorldOptionSha256 is not null && !HashMapsEqual(manifest.WorldOptionSha256, OptionHashes(path)))
             throw new InvalidOperationException("快照中的 WorldOption 校验失败。");
+        ValidateManifestPayload(manifest, path);
+        return manifest;
+    }
+
+    private static void ValidateManifestPayload(SnapshotManifest manifest, string path)
+    {
         if (manifest.PayloadSha256 is not null)
         {
             var actual = PayloadHashes(path);
@@ -407,10 +412,43 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
         return path;
     }
 
-    internal string ValidateRestoreTarget(SaveSlotRegistry registry, BackupEntry backup)
+    internal async Task ValidateRestoreTargetAsync(SaveSlotRegistry registry, BackupEntry backup, CancellationToken cancellationToken)
     {
-        var worldGuid = slots.GetSlot(registry, registry.ActiveSlotId).WorldGuid;
-        return ValidateSource(GetActiveWorldPath(registry), worldGuid, backup);
+        await PrepareRestoreAsync(registry, backup, cancellationToken);
+    }
+
+    private async Task<(string SourcePath, SnapshotManifest? Manifest, WorldSettingsProfile? Profile)> PrepareRestoreAsync(
+        SaveSlotRegistry registry, BackupEntry backup, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (File.Exists(context.StatePaths.PendingOperationPath))
+            throw new InvalidOperationException("存在未完成的存档事务，已拒绝回档。");
+        slots.ValidateSlot(registry, registry.ActiveSlotId);
+        var slot = slots.GetSlot(registry, registry.ActiveSlotId);
+        var worldPath = GetActiveWorldPath(registry);
+        var sourcePath = ValidateSource(worldPath, slot.WorldGuid, backup);
+        RejectReparsePoints(sourcePath);
+        var manifest = ValidateSnapshotManifest(sourcePath, registry, slot.Id, required: backup.Kind != BackupKind.Native);
+        // Game backups and older manifests have no saved hashes to compare, but
+        // verify that their payload can be read before stopping the server.
+        if (manifest?.PayloadSha256 is null)
+            foreach (var path in PayloadFiles(sourcePath))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, useAsync: true);
+                _ = await SHA256.HashDataAsync(stream, cancellationToken);
+            }
+
+        WorldSettingsProfile? profile = null;
+        if (backup.RestoreWorldSettings)
+        {
+            if (manifest?.WorldSettingsProfile is null)
+                throw new InvalidOperationException("该备份没有管理器清单，无法恢复历史世界设置。");
+            profile = await worldSettings.PrepareProfileSnapshotAsync(slot, manifest.WorldSettingsProfile, cancellationToken);
+        }
+        EnsureCapacity(context.StatePaths.WorldBackupRoot(slot.WorldGuid), PayloadBytes(worldPath));
+        EnsureCapacity(context.ServerPaths.SaveRoot, PayloadBytes(sourcePath));
+        return (sourcePath, manifest, profile);
     }
 
     private string ValidateSource(string worldPath, string worldGuid, BackupEntry backup)
@@ -471,23 +509,6 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
             PayloadBytes = PayloadBytes(destination)
         };
         await files.WriteJsonAsync(Path.Combine(destination, "manager-manifest.json"), manifest, keepPrevious: false, cancellationToken: cancellationToken);
-    }
-
-    private async Task RestoreProfileFromManifestAsync(SaveSlotRegistry registry, string sourcePath, CancellationToken cancellationToken)
-    {
-        var path = Path.Combine(sourcePath, "manager-manifest.json");
-        if (!File.Exists(path)) throw new InvalidOperationException("该备份没有管理器清单，无法恢复历史世界设置。");
-        await using var stream = File.OpenRead(path);
-        var manifest = await JsonSerializer.DeserializeAsync<SnapshotManifest>(stream, SafeFileService.DefaultJsonOptions, cancellationToken)
-                       ?? throw new InvalidOperationException("备份清单为空。");
-        var slot = slots.GetSlot(registry, registry.ActiveSlotId);
-        if (manifest.SlotId != slot.Id || !string.Equals(manifest.WorldUid, slot.WorldGuid, StringComparison.OrdinalIgnoreCase) || manifest.WorldSettingsProfile is null)
-            throw new InvalidOperationException("备份清单不属于当前存档/世界 UID，已阻止恢复历史设置。");
-        var profileBytes = JsonSerializer.SerializeToUtf8Bytes(manifest.WorldSettingsProfile, SafeFileService.DefaultJsonOptions);
-        var actualHash = Convert.ToHexString(SHA256.HashData(profileBytes));
-        if (!string.Equals(actualHash, manifest.WorldSettingsProfileHash, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidOperationException("备份清单中的世界设置校验值不匹配，已阻止恢复。");
-        await worldSettings.RestoreProfileSnapshotAsync(slot, manifest.WorldSettingsProfile, cancellationToken);
     }
 
     private void MoveItem(string source, string destination)

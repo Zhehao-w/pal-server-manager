@@ -22,18 +22,20 @@ public sealed partial class SaveSelectorWindow : Window
     private readonly SaveSlotService _slots;
     private readonly WorldDiscoveryService _discovery;
     private readonly WorldImportService _importer;
+    private readonly ServerManagerService _manager;
     private IReadOnlyList<WorldObservation> _migrationCandidates = [];
 
     public SaveSelectorViewModel ViewModel { get; }
 
     public SaveSelectorWindow(SaveSelectorViewModel viewModel, WorldSettingsService worldSettings,
-        SaveSlotService slots, WorldDiscoveryService discovery, WorldImportService importer)
+        SaveSlotService slots, WorldDiscoveryService discovery, WorldImportService importer, ServerManagerService manager)
     {
         ViewModel = viewModel;
         _worldSettings = worldSettings;
         _slots = slots;
         _discovery = discovery;
         _importer = importer;
+        _manager = manager;
         InitializeComponent();
         VersionRun.Text = $"v{App.Version}";
         Title = $"{App.ProductName} · 选择存档并启动 · v{App.Version}";
@@ -60,6 +62,15 @@ public sealed partial class SaveSelectorWindow : Window
         {
             if (!_completed) _completion.TrySetResult(null);
         };
+    }
+
+    private async void CheckStartupConfiguration_Click(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel.IsBusy || sender is not Button button || !button.IsEnabled) return;
+        button.IsEnabled = false;
+        try { await ServerConfigurationDialog.ShowAsync(RootGrid.XamlRoot, await _manager.CheckStartupConfigurationAsync()); }
+        catch { ViewModel.Feedback = "无法完成配置检查，请确认 PalServer 文件仍可访问。"; }
+        finally { button.IsEnabled = true; }
     }
 
     public Task<StartupChoice?> ShowAsync()

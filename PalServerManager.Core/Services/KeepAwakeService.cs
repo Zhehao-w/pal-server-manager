@@ -10,9 +10,20 @@ public sealed class KeepAwakeService(PalContext context, ServerProcessService pr
     private Task? _watcher;
     private int _boundPid;
 
+    // A remembered PID alone is not a health check: the helper may have exited,
+    // or another Manager session may own the binding.
+    public bool IsProtectionActive
+    {
+        get
+        {
+            var pid = Volatile.Read(ref _boundPid);
+            return pid > 0 && HasReadySignal(pid);
+        }
+    }
+
     public async Task EnsureRunningAsync(CancellationToken cancellationToken = default)
     {
-        await EnsureCurrentBindingAsync(cancellationToken);
+        if (!await EnsureCurrentBindingAsync(cancellationToken)) return;
         lock (_watcherSync)
         {
             if (_watcher is null || _watcher.IsCompleted)
@@ -20,23 +31,29 @@ public sealed class KeepAwakeService(PalContext context, ServerProcessService pr
         }
     }
 
-    private async Task EnsureCurrentBindingAsync(CancellationToken cancellationToken)
+    private async Task<bool> EnsureCurrentBindingAsync(CancellationToken cancellationToken)
     {
         await _bindingGate.WaitAsync(cancellationToken);
         try
         {
-            var server = processes.GetSnapshot();
+            var server = await processes.GetSnapshotAsync(cancellationToken);
             if (!server.IsRunning)
             {
                 Volatile.Write(ref _boundPid, 0);
-                return;
+                return false;
             }
 
+            var preferredPid = SelectServerPid(server);
+            if (HasReadySignal(preferredPid))
+            {
+                Volatile.Write(ref _boundPid, preferredPid);
+                return true;
+            }
+
+            Volatile.Write(ref _boundPid, 0);
             var nativePath = context.AppPaths.KeepAwakeExecutable;
             if (!File.Exists(nativePath))
                 throw new FileNotFoundException("缺少原生防睡眠辅助程序 PalServer-KeepAwake.exe。", nativePath);
-            var preferredPid = SelectServerPid(server);
-            if (Volatile.Read(ref _boundPid) == preferredPid) return;
             try
             {
                 using var helper = Process.Start(new ProcessStartInfo(nativePath, $"--pid {preferredPid}")
@@ -47,10 +64,17 @@ public sealed class KeepAwakeService(PalContext context, ServerProcessService pr
                     WindowStyle = ProcessWindowStyle.Hidden
                 });
                 if (helper is null) throw new InvalidOperationException("无法创建防睡眠辅助进程。");
-                var exitedEarly = await Task.Run(() => helper.WaitForExit(750), cancellationToken);
-                if (exitedEarly && helper.ExitCode != 0)
-                    throw new InvalidOperationException($"原生防睡眠辅助程序启动失败，退出代码 {helper.ExitCode}。");
+                var startup = Stopwatch.StartNew();
+                while (!HasReadySignal(preferredPid))
+                {
+                    if (helper.HasExited && helper.ExitCode != 0)
+                        throw new InvalidOperationException($"原生防睡眠辅助程序启动失败，退出代码 {helper.ExitCode}。");
+                    if (startup.Elapsed >= TimeSpan.FromMilliseconds(1500))
+                        throw new InvalidOperationException("原生防睡眠辅助程序未确认生效。");
+                    await Task.Delay(50, cancellationToken);
+                }
                 Volatile.Write(ref _boundPid, preferredPid);
+                return true;
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             {
@@ -71,15 +95,7 @@ public sealed class KeepAwakeService(PalContext context, ServerProcessService pr
             try
             {
                 await Task.Delay(TimeSpan.FromSeconds(5));
-                var server = processes.GetSnapshot();
-                if (!server.IsRunning)
-                {
-                    Volatile.Write(ref _boundPid, 0);
-                    return;
-                }
-                var preferredPid = SelectServerPid(server);
-                if (Volatile.Read(ref _boundPid) == preferredPid) continue;
-                await EnsureCurrentBindingAsync(CancellationToken.None);
+                if (!await EnsureCurrentBindingAsync(CancellationToken.None)) return;
             }
             catch (Exception exception)
             {
@@ -87,6 +103,21 @@ public sealed class KeepAwakeService(PalContext context, ServerProcessService pr
                 catch { }
             }
         }
+    }
+
+    private static bool HasReadySignal(int pid)
+    {
+        if (!OperatingSystem.IsWindows()) return false;
+        try
+        {
+            // Never keep this handle between checks: the event must disappear
+            // automatically when its helper dies without a clean shutdown.
+            if (!EventWaitHandle.TryOpenExisting($@"Local\PalServerKeepAwakeReady-v3-{pid}", out var ready))
+                return false;
+            using (ready) return ready.WaitOne(0);
+        }
+        catch (UnauthorizedAccessException) { return false; }
+        catch (WaitHandleCannotBeOpenedException) { return false; }
     }
 
     private int SelectServerPid(ServerProcessSnapshot snapshot)

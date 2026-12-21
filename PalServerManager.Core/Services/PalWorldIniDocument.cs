@@ -129,7 +129,7 @@ public sealed class PalWorldIniDocument
             start = index + 1;
             if (raw.Length == 0) continue;
             var equals = raw.IndexOf('=');
-            if (equals <= 0) throw new InvalidOperationException($"无法解析 Palworld 设置项：{raw}");
+            if (equals <= 0) throw new InvalidOperationException("无法解析 Palworld 设置项；请检查 OptionSettings 的逗号和引号。");
             result.Add(new Entry(raw[..equals].Trim(), raw[(equals + 1)..].Trim()));
         }
         return result;

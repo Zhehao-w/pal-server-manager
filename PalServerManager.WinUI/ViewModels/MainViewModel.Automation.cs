@@ -48,14 +48,14 @@ public partial class MainViewModel
     {
         _shutdown.ResetIdle();
         if (!value) IdleShutdownPowerOff = false;
-        if (!_initializingSettings) _ = PersistSettingsAsync();
+        if (_settingsReady && !_initializingSettings) _ = PersistSettingsAsync();
         StatusMessage = value ? "空服自动处理已开启；将在成功读取玩家状态后计时。" : "空服自动处理已关闭。";
     }
 
     partial void OnIdleShutdownMinutesChanged(double value)
     {
         _shutdown.ResetIdle();
-        if (_initializingSettings || !double.IsFinite(value) || value < 1 || value > 1440) return;
+        if (!_settingsReady || _initializingSettings || !double.IsFinite(value) || value < 1 || value > 1440) return;
         var revision = Interlocked.Increment(ref _settingsWriteRevision);
         _ = PersistSettingsAfterDebounceAsync(revision);
     }
@@ -91,6 +91,11 @@ public partial class MainViewModel
             return;
         }
 
+        if (!_settingsReady)
+        {
+            AutomationSummary = "空服自动关服暂未启用：正在重试读取管理设置";
+            return;
+        }
         if (!IdleShutdownEnabled || !IsServerRunning || _shutdown.IdleDeadline is not { } deadline)
         {
             AutomationSummary = !IdleShutdownEnabled ? "空服自动关服已关闭" :
