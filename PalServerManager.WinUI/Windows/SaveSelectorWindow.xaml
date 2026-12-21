@@ -55,6 +55,7 @@
           <Grid>
             <TextBlock Text="存档" Style="{StaticResource SectionHeadingStyle}" VerticalAlignment="Center" />
             <StackPanel Orientation="Horizontal" Spacing="8" HorizontalAlignment="Right">
+              <Button Content="数据位置…" Click="ShowDataLocation_Click" Style="{StaticResource CompactPalButtonStyle}" />
               <Button Content="新建世界…" Command="{x:Bind ViewModel.CreateCommand}" Style="{StaticResource CompactPalButtonStyle}" />
               <Button Content="重新扫描" Click="Rescan_Click" Style="{StaticResource CompactPalButtonStyle}" />
               <Button Content="导入存档…" Click="ImportSave_Click" Style="{StaticResource CompactPalButtonStyle}" />

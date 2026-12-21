@@ -223,9 +223,65 @@ internal static partial class RegressionCases
         var uid = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
         CreateWorld(Path.Combine(serverRoot, "Pal", "Saved", "SaveGames", "0", uid), "existing");
         await WriteSyntheticIniAsync(serverRoot);
-        var registered = await setup.RegisterAndAttachAsync(Path.Combine(serverRoot, "PalServer.exe"), "synthetic");
+        var exe = Path.Combine(serverRoot, "PalServer.exe");
+        var paths = new ServerPaths(serverRoot);
+        const string wrongUid = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+        await File.WriteAllTextAsync(paths.UserSettingsPath, $"DedicatedServerName={wrongUid}");
+        var before = SnapshotFiles(serverRoot);
+        var blocked = await setup.CheckAttachAsync(exe);
+        True(!blocked.CanAttach, "mismatched UID passed preflight");
+        Equal(uid, blocked.ExpectedWorldUid!);
+        Equal(wrongUid, blocked.ConfiguredWorldUid!);
+        await ThrowsAsync<InvalidOperationException>(() => setup.RegisterAndAttachAsync(exe, "synthetic"));
+        EqualFileSnapshots(before, SnapshotFiles(serverRoot));
+        True(!File.Exists(app.ServerRegistryPath), "preflight failure created a registry");
+        await File.WriteAllTextAsync(paths.UserSettingsPath, $"DedicatedServerName={uid}");
+        var leftover = Path.Combine(paths.SaveRoot, ".pal-incomplete");
+        Directory.CreateDirectory(leftover);
+        True(!(await setup.CheckAttachAsync(exe)).CanAttach, "transaction residue passed preflight");
+        Directory.Delete(leftover);
+        True((await setup.CheckAttachAsync(exe)).CanAttach, "valid world rejected by preflight");
+        var registered = await setup.RegisterAndAttachAsync(exe, "synthetic");
         Equal(registered.Id, (await registry.LoadAsync()).Servers.Single().Id);
         Equal(ServerStateKind.Ready, (await state.AssessAsync(registered)).Kind);
+    });
+
+    internal static Task ActiveRelocationAsync() => InTempAsync(async root =>
+    {
+        const string uid = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        const string wrongUid = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+        var app = AppPaths.ForExplicitRoots(Path.Combine(root, "App"), Path.Combine(root, "State"));
+        var files = new SafeFileService();
+        var registry = new ServerRegistryService(app, files);
+        var state = new ServerStateService(app, files);
+        var oldRoot = Path.Combine(root, "Old");
+        var newRoot = Path.Combine(root, "New");
+        FakeServer(oldRoot);
+        FakeServer(newRoot);
+        await WriteSyntheticIniAsync(oldRoot);
+        await WriteSyntheticIniAsync(newRoot);
+        CreateWorld(Path.Combine(new ServerPaths(oldRoot).ActivePath, uid));
+        var registered = await new FirstRunServerSetupService(registry, state)
+            .RegisterAndAttachAsync(Path.Combine(oldRoot, "PalServer.exe"), "relocate");
+        var newPaths = new ServerPaths(newRoot);
+        CreateWorld(Path.Combine(newPaths.ActivePath, uid));
+        await File.WriteAllTextAsync(newPaths.UserSettingsPath, $"DedicatedServerName={wrongUid}");
+        var exe = Path.Combine(newRoot, "PalServer.exe");
+        await ThrowsAsync<InvalidOperationException>(() => registry.RelocateAsync(registered.Id, exe));
+        Equal(oldRoot, (await registry.LoadAsync()).Servers.Single().ServerRoot);
+        await File.WriteAllTextAsync(newPaths.UserSettingsPath, $"DedicatedServerName={uid}");
+        var transaction = Path.Combine(new ServerPaths(oldRoot).SaveRoot, ".pal-pending");
+        Directory.CreateDirectory(transaction);
+        await ThrowsAsync<InvalidOperationException>(() => registry.RelocateAsync(registered.Id, exe));
+        Directory.Delete(transaction);
+        var before = SnapshotFiles(newRoot);
+        var moved = await registry.RelocateAsync(registered.Id, exe);
+        Equal(registered.Id, moved.Id);
+        Equal(newRoot, (await registry.LoadAsync()).Servers.Single().ServerRoot);
+        Equal(ServerStateKind.Ready, (await state.AssessAsync(moved)).Kind);
+        EqualFileSnapshots(before, SnapshotFiles(newRoot));
+        File.Delete(app.ServerRegistryPath);
+        await ThrowsAsync<InvalidOperationException>(() => registry.LoadAsync());
     });
 
     internal static Task RegistrationBoundaryRollbackAsync() => InTempAsync(async root =>

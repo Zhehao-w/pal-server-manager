@@ -23,12 +23,14 @@ public sealed partial class SaveSelectorWindow : Window
     private readonly WorldDiscoveryService _discovery;
     private readonly WorldImportService _importer;
     private readonly ServerManagerService _manager;
+    private readonly Func<XamlRoot, Task> _showDataLocationAsync;
     private IReadOnlyList<WorldObservation> _migrationCandidates = [];
 
     public SaveSelectorViewModel ViewModel { get; }
 
     public SaveSelectorWindow(SaveSelectorViewModel viewModel, WorldSettingsService worldSettings,
-        SaveSlotService slots, WorldDiscoveryService discovery, WorldImportService importer, ServerManagerService manager)
+        SaveSlotService slots, WorldDiscoveryService discovery, WorldImportService importer, ServerManagerService manager,
+        Func<XamlRoot, Task> showDataLocationAsync)
     {
         ViewModel = viewModel;
         _worldSettings = worldSettings;
@@ -36,6 +38,7 @@ public sealed partial class SaveSelectorWindow : Window
         _discovery = discovery;
         _importer = importer;
         _manager = manager;
+        _showDataLocationAsync = showDataLocationAsync;
         InitializeComponent();
         VersionRun.Text = $"v{App.Version}";
         Title = $"{App.ProductName} · 选择存档并启动 · v{App.Version}";
@@ -62,6 +65,15 @@ public sealed partial class SaveSelectorWindow : Window
         {
             if (!_completed) _completion.TrySetResult(null);
         };
+    }
+
+    private async void ShowDataLocation_Click(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel.IsBusy) return;
+        ViewModel.IsBusy = true;
+        try { await _showDataLocationAsync(RootGrid.XamlRoot); }
+        catch (Exception error) { ViewModel.Feedback = $"无法打开数据设置：{error.Message}"; }
+        finally { ViewModel.IsBusy = false; }
     }
 
     private async void CheckStartupConfiguration_Click(object sender, RoutedEventArgs e)

@@ -15,7 +15,14 @@ public sealed class ServerRegistryService(AppPaths app, SafeFileService files)
 
     public async Task<ServerRegistryDocument> LoadAsync(CancellationToken cancellationToken = default)
     {
-        if (!File.Exists(app.ServerRegistryPath)) return new ServerRegistryDocument();
+        if (!File.Exists(app.ServerRegistryPath))
+        {
+            if (File.Exists(app.ServerRegistryPath + ".previous") ||
+                (Directory.Exists(app.ServersStateRoot) && Directory.EnumerateFileSystemEntries(app.ServersStateRoot).Any(path =>
+                    !Directory.Exists(path) || Directory.EnumerateFileSystemEntries(path).Any())))
+                throw new InvalidOperationException("Servers.json 缺失，但仍有已保存的管理状态或注册表副本。请先恢复注册表；不会创建新的注册或覆盖现有状态。");
+            return new ServerRegistryDocument();
+        }
         try
         {
             await using var stream = File.OpenRead(app.ServerRegistryPath);
@@ -30,6 +37,7 @@ public sealed class ServerRegistryService(AppPaths app, SafeFileService files)
     public async Task<RegisteredServer> RegisterFromExeAsync(string serverExe, string displayName, CancellationToken cancellationToken = default)
     {
         var root = ValidateSelectedExe(serverExe);
+        RequireSeparateGameRoot(root);
         var name = ValidateDisplayName(displayName);
         await _gate.WaitAsync(cancellationToken);
         try
@@ -73,6 +81,7 @@ public sealed class ServerRegistryService(AppPaths app, SafeFileService files)
     public async Task<RegisteredServer> RelocateAsync(string id, string serverExe, CancellationToken cancellationToken = default)
     {
         var root = ValidateSelectedExe(serverExe);
+        RequireSeparateGameRoot(root);
         await _gate.WaitAsync(cancellationToken);
         try
         {
@@ -81,7 +90,9 @@ public sealed class ServerRegistryService(AppPaths app, SafeFileService files)
             if (index < 0) throw new InvalidOperationException("Server registration not found.");
             if (document.Servers.Any(server => server.Id != id && PathsEqual(server.ServerRoot, root)))
                 throw new InvalidOperationException("That PalServer path belongs to a different registration.");
-            var relocated = document.Servers[index] with { ServerRoot = root };
+            var original = document.Servers[index];
+            var relocated = original with { ServerRoot = root };
+            await new ServerStateService(app, files).ValidateRelocationAsync(original, relocated, cancellationToken);
             document.Servers[index] = relocated;
             await SaveAsync(document, cancellationToken);
             return relocated;
@@ -114,6 +125,20 @@ public sealed class ServerRegistryService(AppPaths app, SafeFileService files)
             // Intentionally do not delete Servers/<id>: registration removal is reversible.
         }
         finally { _gate.Release(); }
+    }
+
+    private void RequireSeparateGameRoot(string gameRoot)
+    {
+        static bool Includes(string parent, string child)
+        {
+            parent = Path.TrimEndingDirectorySeparator(Path.GetFullPath(parent));
+            child = Path.TrimEndingDirectorySeparator(Path.GetFullPath(child));
+            var boundary = Path.EndsInDirectorySeparator(parent) ? parent : parent + Path.DirectorySeparatorChar;
+            return string.Equals(parent, child, StringComparison.OrdinalIgnoreCase) ||
+                child.StartsWith(boundary, StringComparison.OrdinalIgnoreCase);
+        }
+        if (Includes(gameRoot, app.LocalStateRoot) || Includes(app.LocalStateRoot, gameRoot))
+            throw new InvalidOperationException("管理器数据目录不能和 PalServer 安装目录重叠。");
     }
 
     public static string ValidateSelectedExe(string path)

@@ -33,7 +33,7 @@ PalServerManager is an unofficial WinUI 3 desktop utility for people who run a l
 
 ## Download
 
-Download the current `PalServerManager-vX.Y.Z-win-x64.zip` from the **[latest GitHub Release](https://github.com/Zhehao-w/pal-server-manager/releases/latest)**. Extract it to a normal application folder separate from PalServer, then run `PalServerManager.WinUI.exe`.
+Download the current `PalServerManager-vX.Y.Z-win-x64.zip` from the **[latest GitHub Release](https://github.com/Zhehao-w/pal-server-manager/releases/latest)**. Extract it to a writable folder separate from PalServer, then run `PalServerManager.WinUI.exe`.
 
 Official release archives are framework-dependent Windows x64 builds produced by GitHub Actions. They are not installers.
 
@@ -49,7 +49,7 @@ Official release archives are framework-dependent Windows x64 builds produced by
 1. Download the latest release ZIP and extract it.
 2. Run `PalServerManager.WinUI.exe`.
 3. Select your server's `PalServer.exe` (or use **Auto Detect**).
-4. For an existing server, choose **接入并继续** (“Attach and continue”) to attach its current `SaveGames\0` world in place.
+4. Setup checks the server installation, current world identity and launch configuration separately. Choose **接入并继续** (“Attach and continue”) once the world check passes. Attaching registers the existing `SaveGames\0` world in place; it does not change saves or configuration.
 5. Import any additional saves you want to manage.
 6. Use **检查启动配置** (“Check launch configuration”), fix any reported issue, then select a world and start the server.
 
@@ -73,18 +73,22 @@ See Pocketpair’s [dedicated server settings](https://docs.palworldgame.com/set
 - Failed world creation preserves any profile it did not create. Historical backup JSON no longer blocks normal startup; the selected archive is checked at restore time.
 - Monitoring retries after a failed first refresh, and the dashboard reports actual KeepAwake confirmation rather than assuming a running server is protected. Atomic file writes release their lock even if temporary-file cleanup fails.
 
-## Migrating an Existing Server
+## Data location and moving to another PC
 
-1. Stop PalServer on the old PC, then copy its entire `PalServer/Pal/Saved` directory to the new PC.
-2. Launch PalServerManager and select the copied `PalServer.exe`.
-3. Attach the current `SaveGames\0` world in place.
-4. Explicitly import any additional copied canonical folders such as `0 - Slot NNN - <tag>`; when safe, the Manager adopts them in place without requiring prior Manager state.
+New setups store Manager state in `Data\` next to the application. It includes registrations, per-world settings, logs and Manager snapshots. Existing installations keep using `%LOCALAPPDATA%\PalServerManager` until you explicitly migrate.
+
+- Stop all registered PalServers. In setup or the world picker, open **数据位置… → 迁移到便携目录**. It copies and verifies the data without changing game files or deleting the old copy. If the copy is interrupted, keep the source and retry; two existing data sets are never merged.
+- Reopen Manager and choose **使用便携数据**. If the migration is still verifiable, you can keep the old copy (the default) or choose **验证旧副本…** and separately confirm permanent deletion of the displayed AppData directory, including its old backups. Cleanup refuses when verification fails. It does not delete the current Data or any PalServer files.
+- For later moves, exit Manager and stop PalServer, then copy **both complete folders**: the Manager folder (including `Data\`) and the PalServer folder (including `Pal\Saved`). Don't move a server mid-transaction. When updating the Manager ZIP, keep your existing `Data\`.
+- If the PalServer location changes, choose **重新定位…** and select its new `PalServer.exe`. Manager checks the worlds before updating the path and retains the original registration. If the old path is still reachable on the same PC, don't start that copy by accident: close Manager, then run `PalServerManager.WinUI.exe --setup` to choose **重新定位…** before using the new copy.
+
+If you only have an existing PalServer folder and **no** Manager data, use **接入并继续** to register its current world first. Then import any additional copied slots. Where safe, the Manager adopts copied canonical folders such as `0 - Slot NNN - <tag>` in place.
 
 External worlds use the safe copy-and-verify import path, and their original source remains untouched. An unregistered noncanonical source already inside the current managed SaveGames is also copied and verified into a canonical folder. After successful registration, its old container may be removed only if it is unchanged and contains no extra content; cleanup failure does not invalidate the successfully imported copy. Stop PalServer before importing worlds.
 
 ## Data & Safety
 
-Manager state is local to the PC and stored under `%LOCALAPPDATA%\PalServerManager`, separate from the application and PalServer installation. PalServer saves and configuration remain under the server installation, and `SaveGames\0` is always the active world.
+Manager state lives under one chosen data root and remains separate from PalServer saves and configuration. `SaveGames\0` is always the active game world. If the registration file is missing but old Manager state is present, Manager stops rather than overwriting it or creating a new identity.
 
 Operations fail closed when world identity is ambiguous, Manager state is incomplete, or recovery work remains unresolved. Rescanning is read-only and does not guess which data is authoritative. World switching uses a transaction journal. Rollback and inactive-world deletion also create verified protective snapshots.
 

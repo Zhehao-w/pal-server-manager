@@ -33,22 +33,43 @@ public partial class App : Application
             return;
         }
         ServerSetupWindow? setup = null;
+        DataLocationWindow? dataChoice = null;
         ServerPaths? selectedPaths = null;
+        AppPaths? activeData = null;
         try
         {
             var safeFiles = new SafeFileService();
-            var appPaths = AppPaths.ForCurrentInstall();
+            var storage = new PortableStateService(AppPaths.ForCurrentInstall());
+            var source = storage.Inspect();
+            AppPaths appPaths;
+            if (source == StateRootChoice.ExplicitChoiceRequired)
+            {
+                dataChoice = new DataLocationWindow(storage);
+                var selected = await dataChoice.ChooseAsync();
+                if (selected is null) return;
+                appPaths = selected;
+            }
+            else appPaths = source == StateRootChoice.Legacy ? storage.LegacyPaths : storage.PortablePaths;
+            activeData = appPaths;
+            await storage.EnsureWritableAsync(appPaths);
+            if (dataChoice is not null)
+                await DataLocationDialog.OfferOldCopyCleanupAsync(dataChoice.XamlRoot, storage, appPaths);
             StartupDiagnosticsService.Write(appPaths);
+            Task ShowDataLocationAsync(XamlRoot root) => DataLocationDialog.ShowAsync(root, storage, appPaths);
             var serverRegistry = new ServerRegistryService(appPaths, safeFiles);
             var serverState = new ServerStateService(appPaths, safeFiles);
             var firstRunSetup = new FirstRunServerSetupService(serverRegistry, serverState);
             var document = await serverRegistry.LoadAsync();
             var registered = document.Servers.FirstOrDefault(server => server.Id == document.SelectedServerId);
             var assessment = registered is null ? null : await serverState.AssessAsync(registered);
-            if (assessment?.Kind != ServerStateKind.Ready || document.Servers.Count != 1)
+            var showSetup = Environment.GetCommandLineArgs().Skip(1).Any(arg => arg == "--setup");
+            if (showSetup || assessment?.Kind != ServerStateKind.Ready || document.Servers.Count != 1)
             {
-                setup = new ServerSetupWindow(serverRegistry, serverState, firstRunSetup);
-                registered = await setup.ShowAsync();
+                setup = new ServerSetupWindow(serverRegistry, serverState, firstRunSetup, ShowDataLocationAsync);
+                var setupResult = setup.ShowAsync();
+                dataChoice?.Close();
+                dataChoice = null;
+                registered = await setupResult;
                 if (registered is null) return;
                 var finalAssessment = await serverState.AssessAsync(registered);
                 if (finalAssessment.Kind != ServerStateKind.Ready)
@@ -81,8 +102,10 @@ public partial class App : Application
             if (!processes.GetSnapshot().IsRunning)
             {
                 var selectorViewModel = new SaveSelectorViewModel(slots, backups, worldSettings, deletion);
-                selector = new SaveSelectorWindow(selectorViewModel, worldSettings, slots, discovery, importer, manager);
+                selector = new SaveSelectorWindow(selectorViewModel, worldSettings, slots, discovery, importer, manager, ShowDataLocationAsync);
                 var selectorChoice = selector.ShowAsync();
+                dataChoice?.Close();
+                dataChoice = null;
                 setup?.Dismiss(); // successor window is active before setup closes
                 setup = null;
                 startupChoice = await selectorChoice;
@@ -92,17 +115,19 @@ public partial class App : Application
             var viewModel = new MainViewModel(context, processes, rest, slots, backups, roster, manager, new SettingsService(context, safeFiles), worldSettings, keepAwake);
             MainWindow = new MainWindow(viewModel, worldSettings, manager, startupChoice);
             MainWindow.Activate();
+            dataChoice?.Close();
             selector?.Dismiss();
             setup?.Dismiss();
         }
         catch (Exception exception)
         {
-            setup?.Dismiss();
             var window = new Window { Title = $"{ProductName} · v{Version}", SystemBackdrop = new Microsoft.UI.Xaml.Media.MicaBackdrop() };
             var panel = new StackPanel { Padding = new Thickness(32), Spacing = 12, Background = (Microsoft.UI.Xaml.Media.Brush)Resources["PalWindowTintBrush"] };
             panel.Children.Add(new TextBlock { Text = ProductName, FontSize = 14, Foreground = (Microsoft.UI.Xaml.Media.Brush)Resources["PalMutedTextBrush"] });
             panel.Children.Add(new TextBlock { Text = "管理器无法启动", FontSize = 24, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
             panel.Children.Add(new TextBlock { Text = exception.Message, TextWrapping = TextWrapping.Wrap, MaxWidth = 640, Foreground = (Microsoft.UI.Xaml.Media.Brush)Resources["PalMutedTextBrush"] });
+            if (activeData is { } data)
+                panel.Children.Add(DataLocationDialog.Line($"本次数据目录：{data.LocalStateRoot}\n若管理数据缺失或无法写入，请先保留现有文件。不会改用另一份数据。", selectable: true));
             if (selectedPaths is { } paths)
             {
                 var checkConfig = new Button { Content = "检查启动配置" };
@@ -118,6 +143,8 @@ public partial class App : Application
             }
             window.Content = panel;
             window.Activate();
+            setup?.Dismiss();
+            dataChoice?.Close();
         }
     }
 

@@ -16,9 +16,13 @@ public sealed class ServerSetupWindow : Window
     private readonly ServerRegistryService _registry;
     private readonly ServerStateService _serverState;
     private readonly FirstRunServerSetupService _firstRunSetup;
+    private readonly TextBlock _configStatus = DataLocationDialog.Line("等待选择服务器。");
+    private readonly TextBlock _feedback = DataLocationDialog.Line("", selectable: true);
+    private readonly ProgressRing _progress = new() { Width = 18, Height = 18 };
+    private readonly Button _checkConfig = new() { Content = "检查启动配置…", Style = Style("CompactPalButtonStyle"), IsEnabled = false };
     private readonly TaskCompletionSource<RegisteredServer?> _completion = new(TaskCreationOptions.RunContinuationsAsynchronously);
-    private readonly ComboBox _servers = new() { MinWidth = 430, PlaceholderText = "选择已登记的服务器", HorizontalAlignment = HorizontalAlignment.Stretch };
-    private readonly ComboBox _candidates = new() { MinWidth = 430, PlaceholderText = "选择自动发现的 PalServer", HorizontalAlignment = HorizontalAlignment.Stretch };
+    private readonly ComboBox _servers = new() { PlaceholderText = "选择已登记的服务器", HorizontalAlignment = HorizontalAlignment.Stretch };
+    private readonly ComboBox _candidates = new() { PlaceholderText = "选择自动发现的 PalServer", HorizontalAlignment = HorizontalAlignment.Stretch };
     private readonly TextBlock _status = new() { TextWrapping = TextWrapping.Wrap, MaxWidth = 680, Foreground = Brush("PalTextBrush"), FontWeight = Microsoft.UI.Text.FontWeights.SemiBold };
     private readonly TextBlock _summary = new() { TextWrapping = TextWrapping.Wrap, MaxWidth = 680, Foreground = Brush("PalMutedTextBrush"), FontSize = 11 };
     private readonly Button _continue = new() { Content = "进入管理器", Style = Style("PrimaryPalButtonStyle") };
@@ -37,7 +41,7 @@ public sealed class ServerSetupWindow : Window
     private bool _dpiWatcherAttached;
     private double _lastRasterizationScale;
 
-    public ServerSetupWindow(ServerRegistryService registry, ServerStateService serverState, FirstRunServerSetupService firstRunSetup)
+    public ServerSetupWindow(ServerRegistryService registry, ServerStateService serverState, FirstRunServerSetupService firstRunSetup, Func<XamlRoot, Task> showDataLocationAsync)
     {
         _registry = registry;
         _serverState = serverState;
@@ -48,12 +52,13 @@ public sealed class ServerSetupWindow : Window
         var id = Win32Interop.GetWindowIdFromWindow(WindowNative.GetWindowHandle(this));
         _appWindow = AppWindow.GetFromWindowId(id);
         WindowPlacement.ConfigureTitleBar(_appWindow.TitleBar);
-        Services.WindowPlacement.CenterOnPrimaryDisplay(_appWindow, id, 760, 650);
+        Services.WindowPlacement.CenterOnPrimaryDisplay(_appWindow, id, 680, 700);
         ApplyResponsiveMinimum(_appWindow, id);
 
         var root = new Grid { Background = Brush("PalWindowTintBrush") };
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(54) });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         var titleBar = new Grid
         {
             Background = Brush("PalTitleBarBrush"),
@@ -70,41 +75,43 @@ public sealed class ServerSetupWindow : Window
         root.Children.Add(titleBar);
         SetTitleBar(titleBar);
 
-        var heading = new StackPanel { Spacing = 3, Margin = new Thickness(2, 0, 2, 2) };
+        var heading = new StackPanel { Spacing = 5 };
         heading.Children.Add(new TextBlock { Text = "连接 PalServer", FontSize = 23, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
-        heading.Children.Add(new TextBlock { Text = "选择或登记服务器，然后验证当前 SaveGames\\0。接入不会修改游戏存档。", TextWrapping = TextWrapping.Wrap, Foreground = Brush("PalMutedTextBrush"), FontSize = 11 });
+        heading.Children.Add(DataLocationDialog.Line("核对服务器、当前世界和启动配置。接管只建立管理器数据，不启动服务器，也不修改游戏存档。"));
         _panel.Children.Add(heading);
 
-        var detect = new Button { Content = "自动发现", Style = Style("CompactPalButtonStyle") };
         var browse = new Button { Content = "选择 PalServer.exe", Style = Style("CompactPalButtonStyle") };
+        var detect = new Button { Content = "自动发现", Style = Style("CompactPalButtonStyle") };
+        var dataLocation = new Button { Content = "数据位置…", Style = Style("CompactPalButtonStyle") };
+        _registryButtons.Children.Add(browse);
         _registryButtons.Children.Add(detect);
         _registryButtons.Children.Add(_useDetected);
-        _registryButtons.Children.Add(browse);
-        _managementButtons.Children.Add(_continue);
         _managementButtons.Children.Add(_relocate);
         _managementButtons.Children.Add(_remove);
+        _managementButtons.Children.Add(dataLocation);
+        _panel.Children.Add(Step("1  服务器", _servers, _candidates, _registryButtons, _managementButtons));
+        _panel.Children.Add(Step("2  当前世界", _status, _summary));
+        _panel.Children.Add(Step("3  启动配置", _configStatus, _checkConfig));
 
-        _panel.Children.Add(SectionLabel("服务器"));
-        var serverGroup = new StackPanel { Spacing = 10, Padding = new Thickness(14, 12, 14, 12) };
-        serverGroup.Children.Add(_servers);
-        serverGroup.Children.Add(_candidates);
-        serverGroup.Children.Add(_registryButtons);
-        serverGroup.Children.Add(_managementButtons);
-        _panel.Children.Add(Group(serverGroup));
-
-        _panel.Children.Add(SectionLabel("服务器与存档"));
-        var stateButtons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
-        stateButtons.Children.Add(_attach);
-        stateButtons.Children.Add(_refresh);
-        var checkConfig = new Button { Content = "检查启动配置", Style = Style("CompactPalButtonStyle") };
-        stateButtons.Children.Add(checkConfig);
-        var stateGroup = new StackPanel { Spacing = 10, Padding = new Thickness(14, 12, 14, 12) };
-        stateGroup.Children.Add(_status);
-        stateGroup.Children.Add(new Border { Height = 1, Background = Brush("PalHairlineBrush"), Margin = new Thickness(0, 2, 0, 2) });
-        stateGroup.Children.Add(_summary);
-        stateGroup.Children.Add(stateButtons);
-        _panel.Children.Add(Group(stateGroup));
-
+        var footer = new StackPanel { Padding = new Thickness(20, 8, 20, 12), Spacing = 6,
+            Background = Brush("PalTitleBarBrush") };
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8,
+            HorizontalAlignment = HorizontalAlignment.Right };
+        actions.Children.Add(_progress);
+        actions.Children.Add(_refresh);
+        actions.Children.Add(_continue);
+        actions.Children.Add(_attach);
+        footer.Children.Add(new ScrollViewer { MaxHeight = 100, Content = _feedback,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
+        footer.Children.Add(actions);
+        Grid.SetRow(footer, 2);
+        root.Children.Add(footer);
+        root.SizeChanged += (_, args) =>
+        {
+            var narrow = args.NewSize.Width < 550;
+            _registryButtons.Orientation = _managementButtons.Orientation = narrow ? Orientation.Vertical : Orientation.Horizontal;
+            actions.Orientation = args.NewSize.Width < 340 ? Orientation.Vertical : Orientation.Horizontal;
+        };
         var rootScroller = new ScrollViewer
         {
             Content = _panel,
@@ -158,7 +165,9 @@ public sealed class ServerSetupWindow : Window
             _pendingRoot = null;
             _status.Text = _candidates.Items.Count == 0 ? "常见 Steam 位置中没有找到可用 PalServer。请选择 PalServer.exe。" : "请选择发现的 PalServer 安装。";
             _summary.Text = "";
-            UpdateFirstRunActions(hasWorld: false);
+            _attach.Visibility = _refresh.Visibility = Visibility.Collapsed;
+            _attach.IsEnabled = _checkConfig.IsEnabled = false;
+            _configStatus.Text = "等待选择服务器。";
         });
         browse.Click += async (_, _) => await RunAsync(async () =>
         {
@@ -192,8 +201,9 @@ public sealed class ServerSetupWindow : Window
             var selected = SelectedServer();
             if (!_busy && selected is not null) _completion.TrySetResult(selected);
         };
+        dataLocation.Click += async (_, _) => await RunAsync(() => showDataLocationAsync(root.XamlRoot));
         _refresh.Click += async (_, _) => await RunAsync(AssessSelectedAsync);
-        checkConfig.Click += async (_, _) => await RunAsync(async () =>
+        _checkConfig.Click += async (_, _) => await RunAsync(async () =>
         {
             var serverRoot = SelectedServer()?.ServerRoot ?? _pendingRoot;
             if (serverRoot is null)
@@ -207,6 +217,7 @@ public sealed class ServerSetupWindow : Window
                 is ServerStateKind.NeedsInitialization or ServerStateKind.EmptyNoWorld;
             await ServerConfigurationDialog.ShowAsync(root.XamlRoot, () => ServerConfigurationService.InspectSetupAsync(paths),
                 initializing ? (check, port, password) => ServerConfigurationService.RepairSetupAsync(paths, check, port, password) : null);
+            await AssessSelectedAsync();
         });
         _attach.Click += async (_, _) => await RunAsync(async () =>
         {
@@ -215,16 +226,16 @@ public sealed class ServerSetupWindow : Window
                 if (_pendingRoot is null) return;
                 var exe = Path.Combine(_pendingRoot, "PalServer.exe");
                 var name = string.IsNullOrWhiteSpace(Path.GetFileName(_pendingRoot)) ? "PalServer" : Path.GetFileName(_pendingRoot);
-                _status.Text = "正在登记服务器并建立、验证管理状态…";
+                if (!await ConfirmAsync("接入当前世界", "将只登记当前世界，不修改游戏配置和存档。")) return;
+                _feedback.Text = "正在登记服务器并建立、验证管理状态…";
                 var registered = await _firstRunSetup.RegisterAndAttachAsync(exe, name);
                 _completion.TrySetResult(registered);
                 return;
             }
             var selected = SelectedServer(); if (selected is null) return;
-            var discovered = _serverState.DiscoverWorlds(selected);
-            if (!await ConfirmAsync("接入现有 PalServer",
-                $"将只接入当前 SaveGames\\0 的 {discovered.Count} 个世界，并以当前 PalWorldSettings.ini 初始化它的管理设置。其他世界以后可使用“导入存档…”加入。接入不会修改 SaveGames 或游戏配置。")) return;
-            _status.Text = "正在建立并验证管理状态…";
+            if (!await ConfirmAsync("接入当前世界",
+                "将用当前 PalWorldSettings.ini 建立世界设置档。只接入当前世界；其他世界以后可在选档页导入。接入不会修改存档或游戏配置。")) return;
+            _feedback.Text = "正在建立并验证管理状态…";
             await Task.Run(() => _serverState.AttachAsync(selected));
             await AssessSelectedAsync();
             _completion.TrySetResult(selected);
@@ -244,27 +255,20 @@ public sealed class ServerSetupWindow : Window
     private static Brush Brush(string key) => (Brush)Application.Current.Resources[key];
     private static Style Style(string key) => (Style)Application.Current.Resources[key];
 
-    private static TextBlock SectionLabel(string text) => new()
+    private static Border Step(string title, params UIElement[] elements)
     {
-        Text = text,
-        FontSize = 13,
-        FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-        Foreground = Brush("PalMutedTextBrush"),
-        Margin = new Thickness(8, 0, 0, -8)
-    };
-
-    private static Border Group(UIElement child) => new()
-    {
-        Style = Style("GroupedSurfaceStyle"),
-        Child = child
-    };
+        var card = new StackPanel { Spacing = 8, Padding = new Thickness(14, 11, 14, 12) };
+        card.Children.Add(new TextBlock { Text = title, FontSize = 15, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        foreach (var element in elements) card.Children.Add(element);
+        return new Border { Style = Style("GroupedSurfaceStyle"), Child = card };
+    }
 
     private static void ApplyResponsiveMinimum(AppWindow appWindow, WindowId windowId)
     {
         var workArea = DisplayArea.GetFromWindowId(windowId, DisplayAreaFallback.Primary).WorkArea;
         if (appWindow.Presenter is not OverlappedPresenter presenter) return;
-        presenter.PreferredMinimumWidth = Math.Min(Services.WindowPlacement.EffectivePixelsToPhysical(windowId, 700), workArea.Width);
-        presenter.PreferredMinimumHeight = Math.Min(Services.WindowPlacement.EffectivePixelsToPhysical(windowId, 590), workArea.Height);
+        presenter.PreferredMinimumWidth = Math.Min(Services.WindowPlacement.EffectivePixelsToPhysical(windowId, 330), workArea.Width);
+        presenter.PreferredMinimumHeight = Math.Min(Services.WindowPlacement.EffectivePixelsToPhysical(windowId, 370), workArea.Height);
     }
 
     private async Task RegisterAsync(string exe)
@@ -284,7 +288,7 @@ public sealed class ServerSetupWindow : Window
         _servers.SelectedIndex = index;
         var firstRun = _document.Servers.Count == 0;
         _servers.Visibility = firstRun ? Visibility.Collapsed : Visibility.Visible;
-        _managementButtons.Visibility = firstRun ? Visibility.Collapsed : Visibility.Visible;
+        _relocate.Visibility = _remove.Visibility = firstRun ? Visibility.Collapsed : Visibility.Visible;
         _useDetected.Visibility = firstRun ? Visibility.Collapsed : Visibility.Visible;
         _candidates.Visibility = firstRun && _candidates.Items.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         await AssessSelectedAsync();
@@ -311,6 +315,8 @@ public sealed class ServerSetupWindow : Window
             _continue.Visibility = _attach.Visibility = Visibility.Collapsed;
             _continue.IsEnabled = _attach.IsEnabled = _relocate.IsEnabled = _remove.IsEnabled = false;
             _refresh.Visibility = Visibility.Collapsed;
+            _checkConfig.IsEnabled = false;
+            _configStatus.Text = "等待选择服务器。";
             return;
         }
         var result = await _serverState.AssessAsync(server);
@@ -321,17 +327,15 @@ public sealed class ServerSetupWindow : Window
         _attach.Visibility = Visibility.Collapsed;
         _attach.IsEnabled = false;
         if (result.Kind is ServerStateKind.NeedsInitialization or ServerStateKind.EmptyNoWorld)
-        {
-            var discovered = _serverState.DiscoverWorlds(server);
-            _summary.Text = discovered.Count == 0
-                ? "未找到现有世界。请先单独启动 PalServer.exe，待首个世界存盘后关服，再点“重新检查”。"
-                : $"1. 已选择服务器\n   {server.ServerRoot}\n\n2. 已发现当前存档\n   SaveGames\\0\n   UID: {discovered.Single().WorldGuid}\n\n接入会使用当前 PalWorldSettings.ini 初始化世界设置，不会移动 SaveGames\\0。";
-            _attach.Content = "接入并继续";
-            _attach.IsEnabled = discovered.Count > 0;
-            _attach.Visibility = discovered.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        }
+            ShowAttachCheck(await _serverState.CheckAttachAsync(server), server.ServerRoot);
         _relocate.IsEnabled = _remove.IsEnabled = true;
         _refresh.Visibility = Visibility.Visible;
+        if (result.Kind == ServerStateKind.InvalidServerRoot)
+        {
+            _configStatus.Text = "用「重新定位」选择搬迁后的 PalServer.exe，保留已有设置与备份。";
+            _checkConfig.IsEnabled = false;
+        }
+        else await RefreshConfigSummaryAsync(server.ServerRoot);
     }
 
     private Task SelectCandidateAsync()
@@ -351,35 +355,36 @@ public sealed class ServerSetupWindow : Window
         await AssessPendingAsync();
     }
 
-    private Task AssessPendingAsync()
+    private async Task AssessPendingAsync()
     {
-        if (_pendingRoot is null) return Task.CompletedTask;
-        UpdateFirstRunActions(hasWorld: false);
-        var pending = RegisteredServer.Create("pending", _pendingRoot);
-        IReadOnlyList<DiscoveredWorld> worlds;
-        try { worlds = _serverState.DiscoverWorlds(pending); }
-        catch (Exception error)
-        {
-            _status.Text = $"当前 SaveGames\\0 暂时无法接入：{error.Message}\n完成存盘或修复问题后请重新检查。";
-            _summary.Text = $"已选择服务器\n   {_pendingRoot}";
-            return Task.CompletedTask;
-        }
-        _status.Text = worlds.Count == 0
-            ? "PalServer 路径有效，但未找到可接入的现有世界。"
-            : "PalServer 路径有效，已找到可接入的现有世界。";
-        _summary.Text = worlds.Count == 0
-            ? $"已选择服务器\n   {_pendingRoot}\n\n未找到现有世界。请先单独启动 PalServer.exe，待首个世界存盘后关服，再点“重新检查”。"
-            : $"1. 已选择服务器\n   {_pendingRoot}\n\n2. 已发现当前存档\n   SaveGames\\0\n   UID: {worlds.Single().WorldGuid}\n\n接入会登记这台服务器，并使用当前 PalWorldSettings.ini 初始化世界设置；不会移动 SaveGames\\0。";
-        UpdateFirstRunActions(worlds.Count > 0);
-        return Task.CompletedTask;
+        if (_pendingRoot is not { } path) return;
+        _continue.Visibility = _attach.Visibility = Visibility.Collapsed;
+        _continue.IsEnabled = _attach.IsEnabled = false;
+        _refresh.Visibility = Visibility.Visible;
+        ShowAttachCheck(await _firstRunSetup.CheckAttachAsync(Path.Combine(path, "PalServer.exe")), path);
+        await RefreshConfigSummaryAsync(path);
     }
 
-    private void UpdateFirstRunActions(bool hasWorld)
+    private void ShowAttachCheck(ServerAttachCheck check, string path)
     {
+        _status.Text = check.CanAttach ? "可以接入当前世界" : "暂不能接入";
+        var details = new List<string> { path };
+        if (check.ExpectedWorldUid is { } uid) details.Add($"当前世界 UID：{uid}");
+        if (check.CanAttach) details.Add("将登记当前世界，其他存档可稍后导入。");
+        else details.AddRange(check.Issues.Select(issue => "• " + issue));
+        _summary.Text = string.Join(Environment.NewLine, details);
         _attach.Content = "接入并继续";
-        _attach.IsEnabled = hasWorld;
-        _attach.Visibility = hasWorld ? Visibility.Visible : Visibility.Collapsed;
-        _refresh.Visibility = _pendingRoot is not null && !hasWorld ? Visibility.Visible : Visibility.Collapsed;
+        _attach.IsEnabled = check.CanAttach;
+        _attach.Visibility = check.CanAttach ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private async Task RefreshConfigSummaryAsync(string root)
+    {
+        _checkConfig.IsEnabled = true;
+        var check = await ServerConfigurationService.InspectSetupAsync(new ServerPaths(root));
+        _configStatus.Text = check.Passed
+            ? $"本地检查通过 · REST 端口 {check.RestPort}。尚未验证实际启动和联机。"
+            : $"有 {check.Issues.Count} 项需检查。点「检查启动配置」查看处理方法；接入不等于启动。";
     }
 
     private async Task<string?> PickExeAsync()
@@ -409,11 +414,14 @@ public sealed class ServerSetupWindow : Window
     {
         if (_busy) return;
         _busy = true;
+        _progress.IsActive = true;
+        _feedback.Text = "";
         _panel.IsHitTestVisible = false;
         try { await action(); }
-        catch (Exception error) { _status.Text = "操作未完成：" + error.Message; }
+        catch (Exception error) { _feedback.Text = "操作未完成：" + error.Message; }
         finally
         {
+            _progress.IsActive = false;
             _panel.IsHitTestVisible = true;
             _busy = false;
         }

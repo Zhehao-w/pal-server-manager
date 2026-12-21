@@ -4,11 +4,13 @@ using HaoHaoTianTian.PalHR.Services;
 
 internal static partial class RegressionCases
 {
-    internal static Task WriteSyntheticIniAsync(string serverRoot)
+    internal static async Task WriteSyntheticIniAsync(string serverRoot)
     {
         var ini = Path.Combine(serverRoot, "Pal", "Saved", "Config", "WindowsServer", "PalWorldSettings.ini");
         Directory.CreateDirectory(Path.GetDirectoryName(ini)!);
-        return File.WriteAllTextAsync(ini, RenderProfileIni(SyntheticProfileValues()));
+        await File.WriteAllTextAsync(ini, RenderProfileIni(SyntheticProfileValues()));
+        var user = Path.Combine(Path.GetDirectoryName(ini)!, "GameUserSettings.ini");
+        if (!File.Exists(user)) await File.WriteAllTextAsync(user, "DedicatedServerName=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
     }
 
     internal static Dictionary<string, string> SnapshotFiles(string root) => Directory.Exists(root)
