@@ -57,8 +57,11 @@ public sealed partial class PalServerBuildService(PalContext context, SafeFileSe
     public async Task<bool> NeedsProtectionAsync(string worldUid, string build, CancellationToken cancellationToken = default)
     {
         var state = await LoadAsync(cancellationToken);
-        return !state.Worlds.TryGetValue(worldUid, out var item) || !string.Equals(item.LastSuccessfulBuild, build, StringComparison.Ordinal);
+        return NeedsProtection(state.Worlds.GetValueOrDefault(worldUid), build);
     }
+
+    public static bool NeedsProtection(WorldBuildState? previous, string build) =>
+        previous?.LastSuccessfulBuild != build;
 
     public async Task MarkSuccessfulAsync(SaveSlot slot, string build, CancellationToken cancellationToken = default, string? gameVersion = null)
     {

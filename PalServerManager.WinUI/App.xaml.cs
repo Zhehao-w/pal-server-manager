@@ -74,26 +74,23 @@ public partial class App : Application
             var discovery = new WorldDiscoveryService(context.ServerPaths, context.StatePaths);
             var importer = new WorldImportService(context, processes, slots, worldSettings, identity, discovery, worldOptions, journal, logging);
             var manager = new ServerManagerService(context, processes, rest, slots, worldSettings, keepAwake, backups, identity, worldOptions, builds, journal, safeFiles, new PowerService(), logging);
+            SaveSelectorWindow? selector = null;
             StartupChoice? startupChoice = null;
             if (!processes.GetSnapshot().IsRunning)
             {
                 var selectorViewModel = new SaveSelectorViewModel(slots, backups, worldSettings, deletion);
-                var selector = new SaveSelectorWindow(selectorViewModel, worldSettings, slots, discovery, importer);
+                selector = new SaveSelectorWindow(selectorViewModel, worldSettings, slots, discovery, importer);
                 var selectorChoice = selector.ShowAsync();
                 setup?.Dismiss(); // successor window is active before setup closes
                 setup = null;
                 startupChoice = await selectorChoice;
                 if (startupChoice is null) return;
 
-                var selectedSaveViewModel = new MainViewModel(context, processes, rest, slots, backups, roster, manager, new SettingsService(context, safeFiles), worldSettings, keepAwake);
-                MainWindow = new MainWindow(selectedSaveViewModel, worldSettings, manager, startupChoice);
-                MainWindow.Activate();
-                selector.Dismiss();
-                return;
             }
             var viewModel = new MainViewModel(context, processes, rest, slots, backups, roster, manager, new SettingsService(context, safeFiles), worldSettings, keepAwake);
             MainWindow = new MainWindow(viewModel, worldSettings, manager, startupChoice);
             MainWindow.Activate();
+            selector?.Dismiss();
             setup?.Dismiss();
         }
         catch (Exception exception)

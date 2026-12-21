@@ -407,11 +407,19 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
         return path;
     }
 
+    internal string ValidateRestoreTarget(SaveSlotRegistry registry, BackupEntry backup)
+    {
+        var worldGuid = slots.GetSlot(registry, registry.ActiveSlotId).WorldGuid;
+        return ValidateSource(GetActiveWorldPath(registry), worldGuid, backup);
+    }
+
     private string ValidateSource(string worldPath, string worldGuid, BackupEntry backup)
     {
         if (!IsValidName(backup.Kind, backup.Name)) throw new InvalidOperationException("备份名称无效。");
         var root = backup.Kind == BackupKind.Native ? context.ServerPaths.BuiltInBackupRoot(worldPath) : context.StatePaths.WorldBackupRoot(worldGuid);
         var source = PathSafety.RequireInside(root, Path.Combine(root, backup.Name));
+        if (!string.Equals(Path.GetFullPath(backup.Path), source, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("备份与当前世界不匹配，请重新选择。");
         if (!IsValidBackup(source)) throw new InvalidOperationException("所选备份不完整，必须包含非空 Level.sav。");
         return source;
     }

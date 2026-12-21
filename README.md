@@ -90,6 +90,8 @@ dotnet publish .\PalServerManager.WinUI\PalServerManager.WinUI.csproj -c Release
 dotnet publish .\PalServer-KeepAwake.Native\PalServer-KeepAwake.Native.csproj -c Release -r win-x64 --self-contained false -o .\artifacts\WinUI\Helpers
 ```
 
+To run selected tests, append a name filter such as `-- "1.1 REST"` to the test command. A filter matching no tests exits with an error.
+
 Regression tests use disposable synthetic server and state roots. Never point them at a real PalServer installation or a user's LocalAppData. Generated `artifacts/` output is excluded from Git.
 
 ## License & Asset Notice

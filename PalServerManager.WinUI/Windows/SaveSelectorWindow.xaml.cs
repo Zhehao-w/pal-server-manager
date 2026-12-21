@@ -43,16 +43,14 @@ public sealed partial class SaveSelectorWindow : Window
 
         var windowId = Win32Interop.GetWindowIdFromWindow(WindowNative.GetWindowHandle(this));
         _appWindow = AppWindow.GetFromWindowId(windowId);
-        ConfigureTitleBar(_appWindow.TitleBar);
+        WindowPlacement.ConfigureTitleBar(_appWindow.TitleBar);
         WindowPlacement.CenterOnPrimaryDisplay(_appWindow, windowId, 940, 700);
-        if (_appWindow.Presenter is OverlappedPresenter presenter)
-        {
-            presenter.PreferredMinimumWidth = 900;
-            presenter.PreferredMinimumHeight = 620;
-        }
+        WindowPlacement.Fit(_appWindow, RootGrid, Viewport, ContentGrid, 880, 500);
 
         ViewModel.ConfirmAsync = ShowConfirmationAsync;
-        ViewModel.ChooseBackupAsync = ShowBackupChoiceAsync;
+        ViewModel.ChooseBackupAsync = backups => ManagerDialogs.ChooseBackupAsync(
+            RootGrid.XamlRoot, ViewModel.SelectedSaveText, backups, RestoreMode.Start);
+        ViewModel.NewWorldAsync = () => ManagerDialogs.NewWorldAsync(RootGrid.XamlRoot);
         ViewModel.EditWorldSettingsAsync = session =>
             WorldSettingsEditorDialog.ShowAsync(RootGrid.XamlRoot, session, worldSettings, serverRunning: false, allowRestart: false);
         ViewModel.Completed += (_, choice) => Complete(choice);
@@ -138,19 +136,6 @@ public sealed partial class SaveSelectorWindow : Window
         // Closing or hiding the application's last visible window here can
         // terminate the process before the ShowAsync continuation runs.
         _completion.TrySetResult(choice);
-    }
-
-    private static void ConfigureTitleBar(AppWindowTitleBar titleBar)
-    {
-        var foreground = global::Windows.UI.Color.FromArgb(255, 28, 28, 30);
-        titleBar.ButtonForegroundColor = foreground;
-        titleBar.ButtonInactiveForegroundColor = global::Windows.UI.Color.FromArgb(120, 28, 28, 30);
-        titleBar.ButtonBackgroundColor = Colors.Transparent;
-        titleBar.ButtonInactiveBackgroundColor = Colors.Transparent;
-        titleBar.ButtonHoverBackgroundColor = global::Windows.UI.Color.FromArgb(18, 0, 0, 0);
-        titleBar.ButtonHoverForegroundColor = foreground;
-        titleBar.ButtonPressedBackgroundColor = global::Windows.UI.Color.FromArgb(30, 0, 0, 0);
-        titleBar.ButtonPressedForegroundColor = foreground;
     }
 
     private void SaveList_DoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
@@ -383,62 +368,6 @@ public sealed partial class SaveSelectorWindow : Window
 
     private sealed record ImportSourceOption(ExistingWorldSettingsMode Mode, string Label);
 
-    private async Task<bool> ShowConfirmationAsync(string title, string message)
-    {
-        var dialog = new ContentDialog
-        {
-            XamlRoot = RootGrid.XamlRoot,
-            Title = title,
-            Content = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap, MaxWidth = 520 },
-            PrimaryButtonText = title == "删除存档" ? "删除存档" : "继续",
-            CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.Close
-        };
-        return await dialog.ShowAsync() == ContentDialogResult.Primary;
-    }
-
-    private async Task<BackupEntry?> ShowBackupChoiceAsync(IReadOnlyList<BackupEntry> backups)
-    {
-        if (backups.Count == 0)
-        {
-            var empty = new ContentDialog
-            {
-                XamlRoot = RootGrid.XamlRoot,
-                Title = "没有可用备份",
-                Content = "当前 active 存档没有找到完整备份。",
-                CloseButtonText = "知道了"
-            };
-            await empty.ShowAsync();
-            return null;
-        }
-        var list = new ListView
-        {
-            ItemsSource = backups,
-            DisplayMemberPath = nameof(BackupEntry.DisplayText),
-            SelectedIndex = 0,
-            MinWidth = 600,
-            MaxHeight = 350
-        };
-        var panel = new StackPanel { Spacing = 12 };
-        panel.Children.Add(new TextBlock { Text = "只回档当前 active 存档。默认仅恢复世界存档数据，当前世界设置不会随回档改变；恢复前会创建保护快照。", TextWrapping = TextWrapping.Wrap });
-        panel.Children.Add(list);
-        var restoreSettings = new CheckBox { Content = "同时恢复此快照记录的世界设置", IsEnabled = (list.SelectedItem as BackupEntry)?.HasManagerManifest == true };
-        list.SelectionChanged += (_, _) =>
-        {
-            restoreSettings.IsEnabled = (list.SelectedItem as BackupEntry)?.HasManagerManifest == true;
-            if (!restoreSettings.IsEnabled) restoreSettings.IsChecked = false;
-        };
-        panel.Children.Add(restoreSettings);
-        var dialog = new ContentDialog
-        {
-            XamlRoot = RootGrid.XamlRoot,
-            Title = "选择回档版本",
-            Content = panel,
-            PrimaryButtonText = "回档并启动",
-            CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.Close
-        };
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary || list.SelectedItem is not BackupEntry selected) return null;
-        return selected with { RestoreWorldSettings = restoreSettings.IsChecked == true };
-    }
+    private Task<bool> ShowConfirmationAsync(string title, string message) =>
+        ManagerDialogs.ConfirmAsync(RootGrid.XamlRoot, title, message);
 }

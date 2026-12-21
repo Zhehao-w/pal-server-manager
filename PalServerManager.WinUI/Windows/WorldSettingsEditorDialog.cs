@@ -85,7 +85,7 @@ public static class WorldSettingsEditorDialog
             {
                 values = await service.GetDefaultValuesAsync();
                 PopulateControls(WorldSettingsService.ProfileDefinitions, values, controls);
-                status.Text = "已载入本机 DefaultPalWorldSettings.ini；点击保存后才会写入 profile。";
+                status.Text = "已载入本机 DefaultPalWorldSettings.ini；点击保存后才会保存到世界设置。";
             }
             catch (Exception exception) { status.Text = $"读取默认值失败：{exception.Message}"; }
         };
@@ -95,7 +95,7 @@ public static class WorldSettingsEditorDialog
             {
                 values = await service.ImportCurrentIniAsync();
                 PopulateControls(WorldSettingsService.ProfileDefinitions, values, controls);
-                status.Text = "已导入当前 PalWorldSettings.ini；点击保存后才会写入 profile。";
+                status.Text = "已导入当前 PalWorldSettings.ini；点击保存后才会保存到世界设置。";
             }
             catch (Exception exception) { status.Text = $"导入失败：{exception.Message}"; }
         };
@@ -103,8 +103,8 @@ public static class WorldSettingsEditorDialog
         var scroll = new ScrollViewer
         {
             Content = body,
-            MaxWidth = 840,
-            MaxHeight = 640,
+            MaxWidth = Math.Clamp(xamlRoot.Size.Width - 96, 280, 840),
+            MaxHeight = Math.Clamp(xamlRoot.Size.Height - 190, 160, 640),
             Padding = new Thickness(0),
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
@@ -118,7 +118,7 @@ public static class WorldSettingsEditorDialog
             PrimaryButtonText = session.IsDraft ? "采用此设置" : "保存设置",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Primary,
-            MinWidth = 700
+            MinWidth = Math.Clamp(xamlRoot.Size.Width - 48, 280, 700)
         };
         if (allowRestart && serverRunning)
         {
@@ -169,7 +169,7 @@ public static class WorldSettingsEditorDialog
             {
                 Text = note,
                 Foreground = Brush("PalMutedTextBrush"),
-                FontSize = 11,
+                FontSize = 12,
                 TextWrapping = TextWrapping.Wrap,
                 Margin = new Thickness(16, 12, 16, 10)
             });
@@ -185,7 +185,7 @@ public static class WorldSettingsEditorDialog
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(236) });
             var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 2 };
             text.Children.Add(new TextBlock { Text = definition.Label, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
-            text.Children.Add(new TextBlock { Text = definition.Description, Foreground = Brush("PalMutedTextBrush"), FontSize = 11, TextWrapping = TextWrapping.Wrap });
+            text.Children.Add(new TextBlock { Text = definition.Description, Foreground = Brush("PalMutedTextBrush"), FontSize = 12, TextWrapping = TextWrapping.Wrap });
             var control = CreateControl(definition, values.TryGetValue(definition.Key, out var value) ? value : "");
             control.MinHeight = 32;
             control.VerticalAlignment = VerticalAlignment.Center;

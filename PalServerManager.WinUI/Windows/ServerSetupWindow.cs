@@ -47,7 +47,7 @@ public sealed class ServerSetupWindow : Window
         ExtendsContentIntoTitleBar = true;
         var id = Win32Interop.GetWindowIdFromWindow(WindowNative.GetWindowHandle(this));
         _appWindow = AppWindow.GetFromWindowId(id);
-        ConfigureTitleBar(_appWindow.TitleBar);
+        WindowPlacement.ConfigureTitleBar(_appWindow.TitleBar);
         Services.WindowPlacement.CenterOnPrimaryDisplay(_appWindow, id, 760, 650);
         ApplyResponsiveMinimum(_appWindow, id);
 
@@ -241,19 +241,6 @@ public sealed class ServerSetupWindow : Window
         Style = Style("GroupedSurfaceStyle"),
         Child = child
     };
-
-    private static void ConfigureTitleBar(AppWindowTitleBar titleBar)
-    {
-        var foreground = global::Windows.UI.Color.FromArgb(255, 28, 28, 30);
-        titleBar.ButtonForegroundColor = foreground;
-        titleBar.ButtonInactiveForegroundColor = global::Windows.UI.Color.FromArgb(120, 28, 28, 30);
-        titleBar.ButtonBackgroundColor = Colors.Transparent;
-        titleBar.ButtonInactiveBackgroundColor = Colors.Transparent;
-        titleBar.ButtonHoverBackgroundColor = global::Windows.UI.Color.FromArgb(18, 0, 0, 0);
-        titleBar.ButtonHoverForegroundColor = foreground;
-        titleBar.ButtonPressedBackgroundColor = global::Windows.UI.Color.FromArgb(30, 0, 0, 0);
-        titleBar.ButtonPressedForegroundColor = foreground;
-    }
 
     private static void ApplyResponsiveMinimum(AppWindow appWindow, WindowId windowId)
     {

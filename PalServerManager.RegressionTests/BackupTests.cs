@@ -1,0 +1,203 @@
+using System.Text.Json;
+using HaoHaoTianTian.PalHR.Models;
+using HaoHaoTianTian.PalHR.Services;
+
+internal static partial class RegressionCases
+{
+    internal static Task WrongRestoreTargetAsync() => InTempAsync(async root =>
+    {
+        var (env, registry, world, entry) = await CreateRestoreFixtureAsync(root);
+        Directory.CreateDirectory(env.Context.ServerPaths.ConfigRoot);
+        await File.WriteAllTextAsync(env.Context.ServerPaths.UserSettingsPath, $"DedicatedServerName={registry.Slots[0].WorldGuid}");
+        using var http = new HttpClient(new SyntheticRest());
+        var manager = env.Manager(http);
+        var before = SnapshotFiles(world);
+        await ThrowsAsync<InvalidOperationException>(() => manager.RestoreBackupAsync(1, entry, false));
+        await ThrowsAsync<InvalidOperationException>(() => manager.RestoreBackupAsync(0, entry with { Path = root }, false));
+        EqualFileSnapshots(before, SnapshotFiles(world));
+        True(!File.Exists(env.Context.StatePaths.PendingOperationPath), "wrong target started a transaction");
+    });
+
+    internal static Task DpsRollbackAsync() => InTempAsync(async root =>
+    {
+        var (env, registry, world, entry) = await CreateRestoreFixtureAsync(root);
+        var uid = registry.Slots[0].WorldGuid;
+        var backupService = env.Backups;
+        var expectedDps = await File.ReadAllBytesAsync(Path.Combine(entry.Path, "Players", "P1_dps.sav"));
+        Equal("1", (await env.Slots.GetDisplaysAsync(registry))[0].Players);
+        Equal(1, entry.PlayerCount);
+        var builds = new PalServerBuildService(env.Context, env.Files);
+        await builds.MarkSuccessfulAsync(registry.Slots[0], "current");
+        await backupService.RestoreAsync(registry, entry);
+        True(await builds.NeedsProtectionAsync(uid, "current"), "restore retained build acceptance");
+        var restoredDps = await File.ReadAllBytesAsync(Path.Combine(world, "Players", "P1_dps.sav"));
+        True(expectedDps.SequenceEqual(restoredDps), "DPS bytes changed during rollback");
+    });
+
+    internal static Task SnapshotManifestAsync() => InTempAsync(async root =>
+    {
+        var env = CreateEnvironment(root); var uid = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        var slot = new SaveSlot { Id = 0, Tag = "snapshot", WorldGuid = uid, ParkedFolder = "0 - Slot 000 - snapshot" };
+        var registry = new SaveSlotRegistry { ActiveSlotId = 0, NextSlotId = 1, Slots = [slot] };
+        var world = Path.Combine(env.Context.ServerPaths.ActivePath, uid); CreateWorld(world, "original");
+        await File.WriteAllBytesAsync(Path.Combine(world, "Players", "P1.sav"), [1]);
+        var dps = new byte[] { 4, 5, 6 }; await File.WriteAllBytesAsync(Path.Combine(world, "Players", "P1_dps.sav"), dps);
+        Directory.CreateDirectory(Path.GetDirectoryName(env.Context.ServerPaths.UserSettingsPath)!); await File.WriteAllTextAsync(env.Context.ServerPaths.UserSettingsPath, $"DedicatedServerName={uid}");
+        await env.Files.WriteJsonAsync(env.Context.StatePaths.RegistryPath, registry); await WriteProfileAsync(env, slot, uid);
+        var backupService = env.Backups;
+        var option = Path.Combine(world, "WorldOption.sav");
+        await File.WriteAllTextAsync(option, "archived");
+        var snapshot = await backupService.CreatePreUpdateSnapshotAsync(registry, 0, "steam:101");
+        Equal("archived", await File.ReadAllTextAsync(Path.Combine(snapshot.Path, "WorldOption.sav")));
+        await File.WriteAllTextAsync(option, "live override");
+        True(snapshot.HasManagerManifest && File.Exists(Path.Combine(snapshot.Path, "manager-manifest.json")), "manifest missing");
+        var snapshotDps = await File.ReadAllBytesAsync(Path.Combine(snapshot.Path, "Players", "P1_dps.sav"));
+        True(dps.SequenceEqual(snapshotDps), "pre-update DPS bytes changed");
+        var profile = await env.WorldSettings.LoadProfileAsync(0, uid); profile.Values["DayTimeSpeedRate"] = "2";
+        await env.Files.WriteJsonAsync(env.WorldSettings.GetProfilePath(0), profile, keepPrevious: true);
+        await File.WriteAllTextAsync(Path.Combine(world, "Level.sav"), "mutated");
+        await backupService.RestoreAsync(registry, snapshot with { RestoreWorldSettings = true });
+        var restored = await env.WorldSettings.LoadProfileAsync(0, uid);
+        Equal("1", restored.Values["DayTimeSpeedRate"]);
+        Equal("live override", await File.ReadAllTextAsync(option));
+        await File.WriteAllTextAsync(Path.Combine(snapshot.Path, "WorldOption.sav"), "corrupt");
+        await ThrowsAsync<InvalidOperationException>(() => backupService.RestoreAsync(registry, snapshot));
+    });
+
+    internal static async Task SnapshotFailureAsync()
+    {
+        foreach (var fault in new[] { BackupCheckpoint.BeforeProtection, BackupCheckpoint.DuringCopy,
+                     BackupCheckpoint.AfterCopyBeforeVerify, BackupCheckpoint.BeforePublish })
+        {
+            await InTempAsync(async root =>
+            {
+                var fixture = await CreateRestoreFixtureAsync(root);
+                var backup = FaultyBackup(fixture, (point, path) =>
+                {
+                    if (point != fault) return;
+                    if (point == BackupCheckpoint.AfterCopyBeforeVerify) File.Delete(Path.Combine(path, "Level.sav"));
+                    else throw new IOException("synthetic snapshot fault");
+                });
+                await ThrowsAsync<Exception>(() => backup.RestoreAsync(fixture.Registry, fixture.Native));
+                Equal("live", await File.ReadAllTextAsync(Path.Combine(fixture.World, "Level.sav")));
+                True(!File.Exists(fixture.Env.Context.StatePaths.PendingOperationPath), "pre-replace failure left a journal");
+                True(!(await backup.ListAsync(fixture.Registry)).Any(x => x.Kind == BackupKind.Protection), "incomplete snapshot was published");
+            });
+        }
+        await InTempAsync(async root =>
+        {
+            var fixture = await CreateRestoreFixtureAsync(root);
+            var backup = FaultyBackup(fixture, null, (_, _) => false);
+            await ThrowsAsync<IOException>(() => backup.RestoreAsync(fixture.Registry, fixture.Native));
+            Equal("live", await File.ReadAllTextAsync(Path.Combine(fixture.World, "Level.sav")));
+        });
+        await InTempAsync(async root =>
+        {
+            var fixture = await CreateRestoreFixtureAsync(root);
+            var backup = FaultyBackup(fixture, (point, path) =>
+            {
+                if (point == BackupCheckpoint.AfterCopyBeforeVerify) File.WriteAllText(Path.Combine(path, "Level.sav"), "evil");
+            });
+            await ThrowsAsync<InvalidOperationException>(() => backup.RestoreAsync(fixture.Registry, fixture.Native));
+            Equal("live", await File.ReadAllTextAsync(Path.Combine(fixture.World, "Level.sav")));
+        });
+    }
+
+    internal static async Task RestoreFailureAsync()
+    {
+        foreach (var fault in new[] { BackupCheckpoint.BeforeActiveReplace, BackupCheckpoint.DuringRestore })
+        {
+            await InTempAsync(async root =>
+            {
+                var fixture = await CreateRestoreFixtureAsync(root); var moves = 0;
+                var backup = FaultyBackup(fixture, (point, _) =>
+                {
+                    if (point == fault && (point != BackupCheckpoint.DuringRestore || ++moves == 3))
+                        throw new IOException("synthetic restore fault");
+                });
+                await ThrowsAsync<InvalidOperationException>(() => backup.RestoreAsync(fixture.Registry, fixture.Native));
+                Equal("live", await File.ReadAllTextAsync(Path.Combine(fixture.World, "Level.sav")));
+                True((await File.ReadAllBytesAsync(Path.Combine(fixture.World, "Players", "P1_dps.sav"))).SequenceEqual(new byte[] { 1, 2, 3 }), "live DPS changed after recovery");
+                True(!File.Exists(fixture.Env.Context.StatePaths.PendingOperationPath), "recovered restore retained journal");
+                var protection = (await backup.ListAsync(fixture.Registry)).Single(x => x.Kind == BackupKind.Protection);
+                True(File.Exists(Path.Combine(protection.Path, "manager-manifest.json")), "protection manifest missing");
+            });
+        }
+        await InTempAsync(async root =>
+        {
+            var fixture = await CreateRestoreFixtureAsync(root);
+            var backup = FaultyBackup(fixture, (point, _) =>
+            {
+                if (point is BackupCheckpoint.DuringRestore or BackupCheckpoint.DuringRecovery) throw new IOException("synthetic unrecoverable fault");
+            });
+            await ThrowsAsync<AggregateException>(() => backup.RestoreAsync(fixture.Registry, fixture.Native));
+            True(File.Exists(fixture.Env.Context.StatePaths.PendingOperationPath), "unrecovered failure lost journal");
+            True(Directory.EnumerateDirectories(fixture.Env.Context.ServerPaths.SaveRoot, ".pal-restore-old-*").Any(), "old payload evidence missing");
+        });
+    }
+
+    internal static Task LogicalCrossVolumeAsync() => InTempAsync(async root =>
+    {
+        var fixture = await CreateRestoreFixtureAsync(root);
+        var stateRoot = Path.GetFullPath(fixture.Env.Context.StatePaths.StateRoot);
+        var serverRoot = Path.GetFullPath(fixture.Env.Context.ServerPaths.ServerRoot);
+        string LogicalVolume(string path)
+        {
+            var full = Path.GetFullPath(path);
+            if (full.StartsWith(stateRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) return "manager-volume";
+            if (full.StartsWith(serverRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) return "palworld-volume";
+            throw new InvalidOperationException("Unexpected path outside fake roots: " + full);
+        }
+        var service = new BackupService(fixture.Env.Context, fixture.Env.Processes, fixture.Env.Slots,
+            fixture.Env.WorldSettings, fixture.Env.Files, fixture.Env.Log,
+            capacityProbe: (_, _) => true, volumeIdentity: LogicalVolume);
+        var protection = await service.RestoreAsync(fixture.Registry, fixture.Native);
+        Equal("back", await File.ReadAllTextAsync(Path.Combine(fixture.World, "Level.sav")));
+        True((await File.ReadAllBytesAsync(Path.Combine(fixture.World, "Players", "P1_dps.sav")))
+            .SequenceEqual(new byte[] { 7, 8, 9 }), "DPS did not survive cross-volume restore");
+        True(protection.StartsWith(stateRoot, StringComparison.OrdinalIgnoreCase), "protection snapshot not in Manager state");
+        True(File.Exists(Path.Combine(protection, "manager-manifest.json")), "cross-volume manifest missing");
+        True(!File.Exists(fixture.Env.Context.StatePaths.PendingOperationPath), "successful restore retained journal");
+    });
+
+    internal static BackupService FaultyBackup(RestoreFixture f, Action<BackupCheckpoint, string>? fault,
+        Func<string, long, bool>? capacity = null) =>
+        new(f.Env.Context, f.Env.Processes, f.Env.Slots, f.Env.WorldSettings, f.Env.Files, f.Env.Log, fault, capacity);
+
+    internal static async Task<RestoreFixture> CreateRestoreFixtureAsync(string root)
+    {
+        var env = CreateEnvironment(root); var uid = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        var slot = new SaveSlot { Id = 0, Tag = "synthetic", WorldGuid = uid, ParkedFolder = "0 - Slot 000 - synthetic" };
+        var registry = new SaveSlotRegistry { ActiveSlotId = 0, NextSlotId = 1, Slots = [slot] };
+        var world = Path.Combine(env.Context.ServerPaths.ActivePath, uid); CreateWorld(world, "live");
+        await File.WriteAllBytesAsync(Path.Combine(world, "Players", "P1.sav"), [4]);
+        await File.WriteAllBytesAsync(Path.Combine(world, "Players", "P1_dps.sav"), [1, 2, 3]);
+        await env.Files.WriteJsonAsync(env.Context.StatePaths.RegistryPath, registry);
+        await WriteProfileAsync(env, slot, uid);
+        var native = Path.Combine(env.Context.ServerPaths.BuiltInBackupRoot(world), "2026.09.15-12.00.00");
+        CreateWorld(native, "back");
+        await File.WriteAllBytesAsync(Path.Combine(native, "Players", "P1.sav"), [9]);
+        await File.WriteAllBytesAsync(Path.Combine(native, "Players", "P1_dps.sav"), [7, 8, 9]);
+        var service = env.Backups;
+        var entry = (await service.ListAsync(registry)).Single(x => x.Kind == BackupKind.Native);
+        return new RestoreFixture(env, registry, world, entry);
+    }
+
+    internal static Task ZeroPlayerRestoreAsync() => InTempAsync(async root =>
+    {
+        var fixture = await CreateRestoreFixtureAsync(root);
+        Directory.Delete(Path.Combine(fixture.World, "Players"), true);
+        Directory.Delete(Path.Combine(fixture.Native.Path, "Players"), true);
+        Directory.CreateDirectory(Path.Combine(fixture.Native.Path, "Players"));
+        var backups = new BackupService(fixture.Env.Context, fixture.Env.Processes, fixture.Env.Slots,
+            fixture.Env.WorldSettings, fixture.Env.Files, fixture.Env.Log);
+        var protection = await backups.RestoreAsync(fixture.Registry, fixture.Native);
+        Equal("back", await File.ReadAllTextAsync(Path.Combine(fixture.World, "Level.sav")));
+        True(Directory.Exists(Path.Combine(protection, "Players")), "empty player folder missing from protection snapshot");
+        Equal("live", await File.ReadAllTextAsync(Path.Combine(protection, "Level.sav")));
+        True(!File.Exists(fixture.Env.Context.StatePaths.PendingOperationPath), "restore journal remains");
+    });
+
+    internal static BackupService CreateDeleteBackup(DeleteFixture fixture, Func<string, long, bool>? capacityProbe = null) =>
+        new(fixture.Env.Context, fixture.Env.Processes, fixture.Env.Slots, fixture.Env.WorldSettings, fixture.Env.Files, fixture.Env.Log, capacityProbe: capacityProbe);
+}

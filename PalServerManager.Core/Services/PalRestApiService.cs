@@ -2,12 +2,11 @@ using System.Globalization;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using HaoHaoTianTian.PalHR.Models;
 
 namespace HaoHaoTianTian.PalHR.Services;
 
-public sealed partial class PalRestApiService(PalContext context, HttpClient httpClient)
+public sealed class PalRestApiService(PalContext context, HttpClient httpClient)
 {
     private DateTime _configurationWriteTimeUtc;
     private RestConfiguration? _configuration;
@@ -15,9 +14,8 @@ public sealed partial class PalRestApiService(PalContext context, HttpClient htt
     public async Task<string> GetConfiguredServerNameAsync(CancellationToken cancellationToken = default)
     {
         if (!File.Exists(context.ServerPaths.SettingsPath)) return "ServerName 未知";
-        var settings = await File.ReadAllTextAsync(context.ServerPaths.SettingsPath, cancellationToken);
-        var match = ServerNameRegex().Match(settings);
-        return match.Success && !string.IsNullOrWhiteSpace(match.Groups[1].Value) ? match.Groups[1].Value : "ServerName 未知";
+        var settings = await PalWorldIniDocument.LoadAsync(context.ServerPaths.SettingsPath, cancellationToken);
+        return settings.TryGetValue("ServerName", out var name) ? PalWorldIniDocument.Unquote(name) : "ServerName 未知";
     }
 
     public async Task<ServerInfo> GetInfoAsync(CancellationToken cancellationToken = default)
@@ -117,12 +115,16 @@ public sealed partial class PalRestApiService(PalContext context, HttpClient htt
         var writeTime = File.GetLastWriteTimeUtc(context.ServerPaths.SettingsPath);
         if (_configuration is not null && writeTime == _configurationWriteTimeUtc) return _configuration;
 
-        var settings = await File.ReadAllTextAsync(context.ServerPaths.SettingsPath, cancellationToken);
-        if (!RestEnabledRegex().IsMatch(settings)) throw new InvalidOperationException("REST API 未启用。请设置 RESTAPIEnabled=True 并重启服务器。 ");
-        var passwordMatch = AdminPasswordRegex().Match(settings);
-        if (!passwordMatch.Success || string.IsNullOrEmpty(passwordMatch.Groups[1].Value)) throw new InvalidOperationException("PalWorldSettings.ini 中缺少 AdminPassword。 ");
-        var portMatch = RestPortRegex().Match(settings);
-        _configuration = new RestConfiguration(passwordMatch.Groups[1].Value, portMatch.Success ? int.Parse(portMatch.Groups[1].Value, CultureInfo.InvariantCulture) : 8212);
+        var settings = await PalWorldIniDocument.LoadAsync(context.ServerPaths.SettingsPath, cancellationToken);
+        if (!settings.TryGetValue("RESTAPIEnabled", out var enabled) || !string.Equals(enabled, "True", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("REST API 未启用。请设置 RESTAPIEnabled=True 并重启服务器。");
+        var password = PalWorldIniDocument.Unquote(settings.GetRequiredValue("AdminPassword"));
+        if (password.Length == 0) throw new InvalidOperationException("请设置 AdminPassword。");
+        var port = 8212;
+        if (settings.TryGetValue("RESTAPIPort", out var rawPort) &&
+            (!int.TryParse(rawPort, NumberStyles.None, CultureInfo.InvariantCulture, out port) || port is < 1 or > 65535))
+            throw new InvalidOperationException("RESTAPIPort 必须在 1 到 65535 之间。");
+        _configuration = new RestConfiguration(password, port);
         _configurationWriteTimeUtc = writeTime;
         return _configuration;
     }
@@ -159,16 +161,4 @@ public sealed partial class PalRestApiService(PalContext context, HttpClient htt
         value = default;
         return false;
     }
-
-    [GeneratedRegex("AdminPassword=\"([^\"]+)\"", RegexOptions.CultureInvariant)]
-    private static partial Regex AdminPasswordRegex();
-
-    [GeneratedRegex("RESTAPIEnabled=True", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex RestEnabledRegex();
-
-    [GeneratedRegex("RESTAPIPort=(\\d+)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex RestPortRegex();
-
-    [GeneratedRegex("(?:^|,)ServerName=\"([^\"]*)\"", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex ServerNameRegex();
 }

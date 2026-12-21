@@ -38,12 +38,25 @@ public sealed class ServerManagerService(
     public Task CreateAndStartAsync(string tag, NewWorldSettingsChoice settings, CancellationToken ct = default) =>
         RunExclusiveAsync("创建并启动新存档", token => CreateAndStartCoreAsync(tag, settings, token), ct);
 
-    public Task RestoreBackupAsync(BackupService ignored, BackupEntry backup, bool restartAfterRestore, CancellationToken ct = default) => RunExclusiveAsync("回档", async token =>
+    public Task RestoreBackupAsync(int expectedSlotId, BackupEntry backup, bool restartAfterRestore, CancellationToken ct = default) => RunExclusiveAsync("回档", async token =>
     {
+        async Task<SaveSlotRegistry> CheckTargetAsync()
+        {
+            var current = await slots.LoadAsync(token);
+            if (current.ActiveSlotId != expectedSlotId)
+                throw new InvalidOperationException("当前存档已变化，请重新选择备份。");
+            await identity.AuditOrThrowAsync(current, cancellationToken: token);
+            backups.ValidateRestoreTarget(current, backup);
+            return current;
+        }
+
+        var registry = await CheckTargetAsync();
         var wasRunning = processes.GetSnapshot().IsRunning;
-        if (wasRunning) await SaveAndStopCoreAsync(token);
-        var registry = await slots.LoadAsync(token);
-        await identity.AuditOrThrowAsync(registry, cancellationToken: token);
+        if (wasRunning)
+        {
+            await SaveAndStopCoreAsync(token);
+            registry = await CheckTargetAsync();
+        }
         await Task.Run(() => backups.RestoreAsync(registry, backup, token), token);
         if (restartAfterRestore || wasRunning) await StartActiveTransactionalAsync(token);
     }, ct);
@@ -84,7 +97,7 @@ public sealed class ServerManagerService(
         };
         var build = await builds.GetCurrentBuildAsync(ct);
         var previous = (await builds.LoadAsync(ct)).Worlds.GetValueOrDefault(target.WorldGuid);
-        var firstLaunch = previous?.LastSuccessfulBuild != build;
+        var firstLaunch = PalServerBuildService.NeedsProtection(previous, build);
         if (firstLaunch)
         {
             var decision = ResolveUpdateProtectionAsync is null ? UpdateProtectionDecision.SnapshotAndStart

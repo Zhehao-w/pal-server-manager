@@ -32,17 +32,13 @@ public sealed partial class MainWindow : Window
 
         var windowId = Win32Interop.GetWindowIdFromWindow(WindowNative.GetWindowHandle(this));
         _appWindow = AppWindow.GetFromWindowId(windowId);
-        ConfigureTitleBar(_appWindow.TitleBar);
-        var workArea = DisplayArea.GetFromWindowId(windowId, DisplayAreaFallback.Primary).WorkArea;
-        WindowPlacement.CenterOnPrimaryDisplay(_appWindow, windowId, 1040, 900);
-        if (_appWindow.Presenter is OverlappedPresenter presenter)
-        {
-            presenter.PreferredMinimumWidth = Math.Min(WindowPlacement.EffectivePixelsToPhysical(windowId, 1000), workArea.Width);
-            presenter.PreferredMinimumHeight = Math.Min(WindowPlacement.EffectivePixelsToPhysical(windowId, 740), workArea.Height);
-        }
+        WindowPlacement.ConfigureTitleBar(_appWindow.TitleBar);
+        WindowPlacement.CenterOnPrimaryDisplay(_appWindow, windowId, 1040, 850);
+        WindowPlacement.Fit(_appWindow, RootGrid, Viewport, Dashboard, 980, 680);
 
         ViewModel.ConfirmAsync = ShowConfirmationAsync;
-        ViewModel.ChooseBackupAsync = ShowBackupChoiceAsync;
+        ViewModel.ChooseBackupAsync = (backups, running) => ManagerDialogs.ChooseBackupAsync(
+            RootGrid.XamlRoot, ViewModel.ActiveSave, backups, running ? RestoreMode.Restart : RestoreMode.Restore);
         ViewModel.ShowWorldSettingsEditorAsync = (session, running) =>
             WorldSettingsEditorDialog.ShowAsync(RootGrid.XamlRoot, session, worldSettings, running, allowRestart: true);
         manager.ResolveWorldOptionAsync = ShowWorldOptionConflictAsync;
@@ -60,19 +56,6 @@ public sealed partial class MainWindow : Window
         _appWindow.Closing += AppWindow_Closing;
         Activated += MainWindow_Activated;
         Closed += (_, _) => ViewModel.Dispose();
-    }
-
-    private static void ConfigureTitleBar(AppWindowTitleBar titleBar)
-    {
-        var foreground = global::Windows.UI.Color.FromArgb(255, 28, 28, 30);
-        titleBar.ButtonForegroundColor = foreground;
-        titleBar.ButtonInactiveForegroundColor = global::Windows.UI.Color.FromArgb(120, 28, 28, 30);
-        titleBar.ButtonBackgroundColor = Colors.Transparent;
-        titleBar.ButtonInactiveBackgroundColor = Colors.Transparent;
-        titleBar.ButtonHoverBackgroundColor = global::Windows.UI.Color.FromArgb(18, 0, 0, 0);
-        titleBar.ButtonHoverForegroundColor = foreground;
-        titleBar.ButtonPressedBackgroundColor = global::Windows.UI.Color.FromArgb(30, 0, 0, 0);
-        titleBar.ButtonPressedForegroundColor = foreground;
     }
 
     private void AppTitleBar_Loaded(object sender, RoutedEventArgs e) => UpdateTitleBarInset();
@@ -112,77 +95,8 @@ public sealed partial class MainWindow : Window
         if (_startupChoice is not null) await ViewModel.ExecuteStartupChoiceAsync(_startupChoice);
     }
 
-    private async Task<bool> ShowConfirmationAsync(string title, string message)
-    {
-        var dialog = new ContentDialog
-        {
-            XamlRoot = RootGrid.XamlRoot,
-            Title = title,
-            Content = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap, MaxWidth = 520, Foreground = Brush("PalTextBrush") },
-            PrimaryButtonText = "继续",
-            CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.Close
-        };
-        return await dialog.ShowAsync() == ContentDialogResult.Primary;
-    }
-
-    private async Task<BackupEntry?> ShowBackupChoiceAsync(IReadOnlyList<BackupEntry> backups, bool serverRunning)
-    {
-        if (backups.Count == 0)
-        {
-            var empty = new ContentDialog
-            {
-                XamlRoot = RootGrid.XamlRoot,
-                Title = "没有可用备份",
-                Content = new TextBlock
-                {
-                    Text = "当前存档没有找到完整的游戏自动备份或回档前保护副本。",
-                    TextWrapping = TextWrapping.Wrap,
-                    MaxWidth = 520,
-                    Foreground = Brush("PalMutedTextBrush")
-                },
-                CloseButtonText = "知道了"
-            };
-            await empty.ShowAsync();
-            return null;
-        }
-
-        var list = new ListView
-        {
-            ItemsSource = backups,
-            DisplayMemberPath = nameof(BackupEntry.DisplayText),
-            SelectionMode = ListViewSelectionMode.Single,
-            SelectedIndex = 0,
-            MinWidth = 600,
-            MaxHeight = 340
-        };
-        var explanation = serverRunning
-            ? "服务器正在运行：确认后会先保存并正常关服，恢复所选版本，再自动启动同一存档。"
-            : "服务器已关闭：确认后直接覆盖当前存档；游戏自动备份与 WorldOption 设置会保留。";
-        var content = new StackPanel { Spacing = 10 };
-        content.Children.Add(new TextBlock { Text = explanation, TextWrapping = TextWrapping.Wrap, Foreground = Brush("PalMutedTextBrush"), FontSize = 11 });
-        content.Children.Add(new Border { Style = Style("GroupedSurfaceStyle"), Child = list });
-        content.Children.Add(new TextBlock { Text = "默认仅恢复世界存档数据；当前世界设置不会随回档改变。回档前会自动创建保护快照。", Foreground = Brush("PalMutedTextBrush"), FontSize = 11, TextWrapping = TextWrapping.Wrap });
-        var restoreSettings = new CheckBox { Content = "同时恢复此快照记录的世界设置", IsEnabled = (list.SelectedItem as BackupEntry)?.HasManagerManifest == true };
-        list.SelectionChanged += (_, _) =>
-        {
-            restoreSettings.IsEnabled = (list.SelectedItem as BackupEntry)?.HasManagerManifest == true;
-            if (!restoreSettings.IsEnabled) restoreSettings.IsChecked = false;
-        };
-        content.Children.Add(restoreSettings);
-
-        var dialog = new ContentDialog
-        {
-            XamlRoot = RootGrid.XamlRoot,
-            Title = "选择回档版本",
-            Content = content,
-            PrimaryButtonText = serverRunning ? "保存、回档并重启" : "恢复此备份",
-            CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.Close
-        };
-        if (await dialog.ShowAsync() != ContentDialogResult.Primary || list.SelectedItem is not BackupEntry selected) return null;
-        return selected with { RestoreWorldSettings = restoreSettings.IsChecked == true };
-    }
+    private Task<bool> ShowConfirmationAsync(string title, string message) =>
+        ManagerDialogs.ConfirmAsync(RootGrid.XamlRoot, title, message);
 
     private async Task<WorldOptionDecision> ShowWorldOptionConflictAsync(WorldOptionConflict conflict)
     {
@@ -190,12 +104,10 @@ public sealed partial class MainWindow : Window
         folder.Click += (_, _) => System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", $"/select,\"{conflict.FilePath}\"") { UseShellExecute = true })?.Dispose();
         var panel = new StackPanel { Spacing = 10 };
         panel.Children.Add(new TextBlock { Text = $"检测到 {System.IO.Path.GetFileName(conflict.FilePath)}。它可能覆盖 PalWorldSettings.ini，使游戏实际设置与管理器中保存的设置不同。", TextWrapping = TextWrapping.Wrap, MaxWidth = 560 });
-        panel.Children.Add(new TextBlock { Text = "原文件可以可逆地备份并停用；管理器不会直接删除它。", Foreground = Brush("PalMutedTextBrush"), FontSize = 11, TextWrapping = TextWrapping.Wrap });
+        panel.Children.Add(new TextBlock { Text = "将重命名并保留原文件。取消启动时不会修改它。", Foreground = Brush("PalMutedTextBrush"), FontSize = 11, TextWrapping = TextWrapping.Wrap });
         panel.Children.Add(folder);
         var dialog = new ContentDialog { XamlRoot = RootGrid.XamlRoot, Title = "检测到世界本地设置文件", Content = panel, PrimaryButtonText = "备份并停用后启动", CloseButtonText = "取消启动", DefaultButton = ContentDialogButton.Close };
-        var result = await dialog.ShowAsync();
-        if (result != ContentDialogResult.Primary) return WorldOptionDecision.Cancel;
-        return await ShowConfirmationAsync("确认备份并停用", "原文件会被可逆地重命名并保留，不会删除。确定继续吗？") ? WorldOptionDecision.BackupAndDisable : WorldOptionDecision.Cancel;
+        return await dialog.ShowAsync() == ContentDialogResult.Primary ? WorldOptionDecision.BackupAndDisable : WorldOptionDecision.Cancel;
     }
 
     private async Task<UpdateProtectionDecision> ShowUpdateProtectionAsync(SaveSlot slot, string build, string? previousVersion)
@@ -226,6 +138,9 @@ public sealed partial class MainWindow : Window
         return await dialog.ShowAsync() switch { ContentDialogResult.Primary => UpdateProtectionDecision.SnapshotAndStart, ContentDialogResult.Secondary => UpdateProtectionDecision.StartOnly, _ => UpdateProtectionDecision.Cancel };
     }
 
+    public InfoBarSeverity FeedbackSeverity(bool failed) =>
+        failed ? InfoBarSeverity.Error : InfoBarSeverity.Informational;
+
     private void CopyUid_Click(object sender, RoutedEventArgs e)
     {
         var package = new global::Windows.ApplicationModel.DataTransfer.DataPackage();
@@ -233,15 +148,6 @@ public sealed partial class MainWindow : Window
         global::Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
         ViewModel.StatusMessage = "存档 UID 已复制。";
     }
-
-    private void IncreaseIdleMinutes_Click(object sender, RoutedEventArgs e) =>
-        ViewModel.IdleShutdownMinutes = NormalizeIdleMinutes(ViewModel.IdleShutdownMinutes) + 1;
-
-    private void DecreaseIdleMinutes_Click(object sender, RoutedEventArgs e) =>
-        ViewModel.IdleShutdownMinutes = NormalizeIdleMinutes(ViewModel.IdleShutdownMinutes) - 1;
-
-    private static double NormalizeIdleMinutes(double value) =>
-        Math.Clamp(double.IsFinite(value) ? Math.Round(value) : 15, 2, 1439);
 
     private static Brush Brush(string key) => (Brush)Application.Current.Resources[key];
     private static Style Style(string key) => (Style)Application.Current.Resources[key];

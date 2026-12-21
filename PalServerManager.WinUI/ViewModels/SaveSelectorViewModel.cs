@@ -9,30 +9,18 @@ namespace HaoHaoTianTian.PalHR.ViewModels;
 public partial class SaveSelectorViewModel(SaveSlotService slots, BackupService backups, WorldSettingsService worldSettings, DeleteWorldService deletion) : ObservableObject
 {
     private SaveSlotRegistry? _registry;
-    private Dictionary<string, string>? _customDraft;
-    private Dictionary<string, string>? _customGlobals;
-
+    public Func<Task<(string Tag, NewWorldSettingsMode Mode)?>>? NewWorldAsync { get; set; }
     public Func<string, string, Task<bool>>? ConfirmAsync { get; set; }
     public Func<IReadOnlyList<BackupEntry>, Task<BackupEntry?>>? ChooseBackupAsync { get; set; }
     public Func<WorldSettingsEditorSession, Task<WorldSettingsEditorResult?>>? EditWorldSettingsAsync { get; set; }
     public event EventHandler<StartupChoice?>? Completed;
 
     public ObservableCollection<SaveSlotDisplay> Saves { get; } = [];
-    public IReadOnlyList<WorldSettingsSourceOption> WorldSettingsSources { get; } =
-    [
-        new(NewWorldSettingsMode.CopyCurrent, "复制当前存档设置", "以当前存档的 profile 为起点（推荐）"),
-        new(NewWorldSettingsMode.GameDefaults, "游戏默认设置", "官方默认值 + 便携的新世界默认覆盖"),
-        new(NewWorldSettingsMode.Custom, "自定义设置…", "创建前打开世界设置编辑器")
-    ];
-
     [ObservableProperty] public partial SaveSlotDisplay? SelectedSave { get; set; }
     [ObservableProperty] public partial string EditTag { get; set; } = "";
-    [ObservableProperty] public partial string NewTag { get; set; } = "";
     [ObservableProperty] public partial string SelectedSaveText { get; set; } = "未选择";
     [ObservableProperty] public partial string Feedback { get; set; } = "";
     [ObservableProperty] public partial bool IsBusy { get; set; }
-    [ObservableProperty] public partial WorldSettingsSourceOption SelectedWorldSettingsSource { get; set; } =
-        new(NewWorldSettingsMode.CopyCurrent, "复制当前存档设置", "以当前存档的 profile 为起点（推荐）");
 
     public async Task InitializeAsync()
     {
@@ -45,26 +33,28 @@ public partial class SaveSelectorViewModel(SaveSlotService slots, BackupService 
         EditTag = "";
         Feedback = "";
         SelectedSaveText = value is null ? "未选择" : $"{value.Id} · {value.Tag}";
+        NotifySelectionCommands();
+    }
+
+    private void NotifySelectionCommands()
+    {
         RenameTagCommand.NotifyCanExecuteChanged();
         StartSelectedCommand.NotifyCanExecuteChanged();
         EditSelectedWorldSettingsCommand.NotifyCanExecuteChanged();
         DeleteWorldCommand.NotifyCanExecuteChanged();
+        RollbackCommand.NotifyCanExecuteChanged();
     }
 
     partial void OnEditTagChanged(string value) => RenameTagCommand.NotifyCanExecuteChanged();
 
     partial void OnIsBusyChanged(bool value)
     {
-        RenameTagCommand.NotifyCanExecuteChanged();
-        StartSelectedCommand.NotifyCanExecuteChanged();
-        EditSelectedWorldSettingsCommand.NotifyCanExecuteChanged();
-        DeleteWorldCommand.NotifyCanExecuteChanged();
-        EditNewWorldSettingsCommand.NotifyCanExecuteChanged();
+        NotifySelectionCommands();
         CreateCommand.NotifyCanExecuteChanged();
-        RollbackCommand.NotifyCanExecuteChanged();
         CancelCommand.NotifyCanExecuteChanged();
     }
 
+    private bool CanRollback() => CanStartSelected() && SelectedSave!.Id == _registry?.ActiveSlotId;
     private bool CanRenameTag() =>
         !IsBusy && SelectedSave is not null && !string.IsNullOrWhiteSpace(EditTag) &&
         !string.Equals(EditTag.Trim(), SelectedSave.Tag, StringComparison.Ordinal);
@@ -108,39 +98,6 @@ public partial class SaveSelectorViewModel(SaveSlotService slots, BackupService 
         finally { IsBusy = false; }
     }
 
-    partial void OnSelectedWorldSettingsSourceChanged(WorldSettingsSourceOption value)
-    {
-        if (value.Mode != NewWorldSettingsMode.Custom)
-        {
-            _customDraft = null;
-            _customGlobals = null;
-        }
-        EditNewWorldSettingsCommand.NotifyCanExecuteChanged();
-    }
-
-    [RelayCommand(CanExecute = nameof(CanRunStandaloneAction))]
-    private async Task EditNewWorldSettingsAsync()
-    {
-        if (IsBusy) return;
-        IsBusy = true;
-        try { await EditNewWorldSettingsCoreAsync(); }
-        catch (Exception exception) { Feedback = $"无法编辑新存档设置：{exception.Message}"; }
-        finally { IsBusy = false; }
-    }
-
-    private async Task EditNewWorldSettingsCoreAsync()
-    {
-        if (_registry is null || EditWorldSettingsAsync is null) return;
-        var active = slots.GetSlot(_registry, _registry.ActiveSlotId);
-        var session = await worldSettings.CreateDraftSessionAsync(SelectedWorldSettingsSource.Mode, active, _customDraft, _customGlobals);
-        var result = await EditWorldSettingsAsync(session);
-        if (result is null) return;
-        _customDraft = result.ProfileValues;
-        _customGlobals = result.GlobalValues;
-        SelectedWorldSettingsSource = WorldSettingsSources.Single(item => item.Mode == NewWorldSettingsMode.Custom);
-        Feedback = "新存档的自定义设置已准备好。";
-    }
-
     [RelayCommand(CanExecute = nameof(CanRenameTag))]
     private async Task RenameTagAsync()
     {
@@ -168,41 +125,32 @@ public partial class SaveSelectorViewModel(SaveSlotService slots, BackupService 
     [RelayCommand(CanExecute = nameof(CanRunStandaloneAction))]
     private async Task CreateAsync()
     {
-        if (IsBusy) return;
+        if (IsBusy || _registry is null || NewWorldAsync is null) return;
         IsBusy = true;
         try
         {
-            var tag = NewTag.Trim();
-            if (string.IsNullOrWhiteSpace(tag))
+            if (await NewWorldAsync() is not { } choice) return;
+            var tag = SaveSlotService.ValidateTag(choice.Tag);
+            var settings = new NewWorldSettingsChoice(choice.Mode);
+            if (choice.Mode == NewWorldSettingsMode.Custom)
             {
-                Feedback = "请输入新存档标签。";
-                return;
+                if (EditWorldSettingsAsync is null || ConfirmAsync is null) return;
+                var active = slots.GetSlot(_registry, _registry.ActiveSlotId);
+                var session = await worldSettings.CreateDraftSessionAsync(choice.Mode, active, null);
+                var result = await EditWorldSettingsAsync(session);
+                if (result is null || !await ConfirmAsync("创建并启动", $"已配置「{tag}」。启动后将停放当前世界。")) return;
+                settings = new NewWorldSettingsChoice(choice.Mode, result.ProfileValues, result.GlobalValues);
             }
-            try { SaveSlotService.ValidateTag(tag); }
-            catch (Exception exception) { Feedback = exception.Message; return; }
-            if (SelectedWorldSettingsSource.Mode == NewWorldSettingsMode.Custom && _customDraft is null)
-            {
-                await EditNewWorldSettingsCoreAsync();
-                if (_customDraft is null) return;
-            }
-            if (ConfirmAsync is null || !await ConfirmAsync("创建新存档", $"将创建一个全新存档，管理标签为【{tag}】。\n世界设置来源：{SelectedWorldSettingsSource.Label}\n\n标签不会修改 ServerName 或游戏中的世界名称。继续吗？")) return;
-            var settings = new NewWorldSettingsChoice(
-                SelectedWorldSettingsSource.Mode,
-                _customDraft is null ? null : new Dictionary<string, string>(_customDraft, StringComparer.OrdinalIgnoreCase),
-                _customGlobals is null ? null : new Dictionary<string, string>(_customGlobals, StringComparer.OrdinalIgnoreCase));
-            NewTag = "";
-            _customDraft = null;
-            _customGlobals = null;
             Completed?.Invoke(this, new StartupChoice(StartupMode.Create, Tag: tag, WorldSettings: settings));
         }
         catch (Exception exception) { Feedback = $"无法创建新存档：{exception.Message}"; }
         finally { IsBusy = false; }
     }
 
-    [RelayCommand(CanExecute = nameof(CanRunStandaloneAction))]
+    [RelayCommand(CanExecute = nameof(CanRollback))]
     private async Task RollbackAsync()
     {
-        if (IsBusy || _registry is null || ChooseBackupAsync is null) return;
+        if (!CanRollback() || _registry is null || ChooseBackupAsync is null) return;
         IsBusy = true;
         try
         {

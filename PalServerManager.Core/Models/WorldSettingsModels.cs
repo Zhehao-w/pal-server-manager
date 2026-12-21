@@ -40,7 +40,6 @@ public enum NewWorldSettingsMode
     Custom
 }
 
-public sealed record WorldSettingsSourceOption(NewWorldSettingsMode Mode, string Label, string Description);
 
 public sealed record NewWorldSettingsChoice(
     NewWorldSettingsMode Mode,
