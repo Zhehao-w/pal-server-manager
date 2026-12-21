@@ -33,6 +33,7 @@ public partial class App : Application
             return;
         }
         ServerSetupWindow? setup = null;
+        ServerPaths? selectedPaths = null;
         try
         {
             var safeFiles = new SafeFileService();
@@ -54,6 +55,7 @@ public partial class App : Application
                     throw new InvalidOperationException(finalAssessment.Message);
             }
             var context = new ServerRootService().CreateRegisteredContext(appPaths, registered!);
+            selectedPaths = context.ServerPaths;
             StartupDiagnosticsService.Write(appPaths, registered);
             var logging = new LoggingService(context);
             var processes = new ServerProcessService(context, logging);
@@ -79,7 +81,7 @@ public partial class App : Application
             if (!processes.GetSnapshot().IsRunning)
             {
                 var selectorViewModel = new SaveSelectorViewModel(slots, backups, worldSettings, deletion);
-                selector = new SaveSelectorWindow(selectorViewModel, worldSettings, slots, discovery, importer);
+                selector = new SaveSelectorWindow(selectorViewModel, worldSettings, slots, discovery, importer, manager);
                 var selectorChoice = selector.ShowAsync();
                 setup?.Dismiss(); // successor window is active before setup closes
                 setup = null;
@@ -101,6 +103,19 @@ public partial class App : Application
             panel.Children.Add(new TextBlock { Text = ProductName, FontSize = 14, Foreground = (Microsoft.UI.Xaml.Media.Brush)Resources["PalMutedTextBrush"] });
             panel.Children.Add(new TextBlock { Text = "管理器无法启动", FontSize = 24, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
             panel.Children.Add(new TextBlock { Text = exception.Message, TextWrapping = TextWrapping.Wrap, MaxWidth = 640, Foreground = (Microsoft.UI.Xaml.Media.Brush)Resources["PalMutedTextBrush"] });
+            if (selectedPaths is { } paths)
+            {
+                var checkConfig = new Button { Content = "检查启动配置" };
+                checkConfig.Click += async (_, _) =>
+                {
+                    if (!checkConfig.IsEnabled) return;
+                    checkConfig.IsEnabled = false;
+                    try { await ServerConfigurationDialog.ShowAsync(panel.XamlRoot, () => ServerConfigurationService.InspectSetupAsync(paths)); }
+                    catch { checkConfig.Content = "无法检查配置，点击重试"; }
+                    finally { checkConfig.IsEnabled = true; }
+                };
+                panel.Children.Add(checkConfig);
+            }
             window.Content = panel;
             window.Activate();
         }

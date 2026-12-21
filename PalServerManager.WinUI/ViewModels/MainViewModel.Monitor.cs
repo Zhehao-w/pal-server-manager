@@ -13,6 +13,12 @@ public partial class MainViewModel
         var now = DateTimeOffset.Now;
         await RefreshProcessAsync(now, cancellationToken);
         await RefreshDiskAsync(cancellationToken);
+        if (!IsServerRunning || !_hasRestSuccess)
+        {
+            try { ServerIdentity = $"{await _rest.GetConfiguredServerNameAsync(cancellationToken)} · 服务器版本待连接"; }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
+            { ServerIdentity = "无法读取服务器名 · 请检查启动配置"; }
+        }
         if (IsServerRunning)
         {
             await RefreshInfoAsync(cancellationToken);
@@ -30,7 +36,7 @@ public partial class MainViewModel
 
     private async Task RunMonitorAsync(CancellationToken cancellationToken)
     {
-        var recoveringFromFailure = false;
+        var recoveringFromFailure = OperationFailed;
         while (!cancellationToken.IsCancellationRequested)
         {
             try
@@ -39,20 +45,26 @@ public partial class MainViewModel
                 if (now >= _nextMonitorCycle && !IsBusy)
                 {
                     _nextMonitorCycle = now.AddSeconds(10);
-                    if (now >= _nextProcess) await RefreshProcessAsync(now, cancellationToken);
-                    if (now >= _nextDisk) await RefreshDiskAsync(cancellationToken);
-                    if (IsServerRunning)
-                    {
-                        if (now >= _nextPlayers) await RefreshPlayersAsync(cancellationToken);
-                        if (now >= _nextMetrics) await RefreshMetricsAsync(cancellationToken);
-                        else if (now >= _nextInfo) await RefreshInfoAsync(cancellationToken);
-                    }
-                    else ResetStoppedDisplay();
-                    UpdatedAt = $"更新于 {DateTime.Now:HH:mm:ss}";
                     if (recoveringFromFailure)
                     {
+                        // Retry the whole initial refresh, including the roster of a
+                        // stopped server. Incremental sampling alone may never revisit it.
+                        await ReloadAsync(cancellationToken);
                         StatusMessage = IsServerRunning ? "服务器状态监测已恢复。" : "服务器状态监测已恢复；服务器当前未运行。";
                         recoveringFromFailure = false;
+                    }
+                    else
+                    {
+                        if (now >= _nextProcess) await RefreshProcessAsync(now, cancellationToken);
+                        if (now >= _nextDisk) await RefreshDiskAsync(cancellationToken);
+                        if (IsServerRunning)
+                        {
+                            if (now >= _nextPlayers) await RefreshPlayersAsync(cancellationToken);
+                            if (now >= _nextMetrics) await RefreshMetricsAsync(cancellationToken);
+                            else if (now >= _nextInfo) await RefreshInfoAsync(cancellationToken);
+                        }
+                        else ResetStoppedDisplay();
+                        UpdatedAt = $"更新于 {DateTime.Now:HH:mm:ss}";
                     }
                 }
             }
@@ -60,6 +72,7 @@ public partial class MainViewModel
             catch (Exception exception)
             {
                 recoveringFromFailure = true;
+                _nextMonitorCycle = DateTimeOffset.Now.AddSeconds(10);
                 if (!OperationFailed) ShowError($"状态刷新暂时失败，将自动重试：{exception.Message}");
             }
 
@@ -76,13 +89,20 @@ public partial class MainViewModel
         {
             IsServerRunning = false;
             ServerState = "状态未知";
+            PowerState = "";
             _shutdown.ResetIdle();
             throw;
         }
         var wasRunning = IsServerRunning;
         IsServerRunning = snapshot.IsRunning;
         ServerState = snapshot.IsRunning ? "运行中" : "已关闭";
-        PowerState = snapshot.IsRunning ? "允许息屏 · 阻止睡眠" : "";
+        if (snapshot.IsRunning)
+        {
+            try { await _keepAwake.EnsureRunningAsync(cancellationToken); }
+            catch (Exception error) when (error is not OperationCanceledException) { /* show unconfirmed below; do not abort REST polling */ }
+            PowerState = _keepAwake.IsProtectionActive ? "允许息屏 · 阻止睡眠" : "防睡眠未确认 · 将重试";
+        }
+        else PowerState = "";
         Memory = snapshot.IsRunning ? $"{snapshot.MemoryMb:N0} MB" : "-";
         if (_previousProcess is { } previous && _previousProcessAt is { } previousAt && snapshot.IsRunning)
         {
@@ -98,7 +118,6 @@ public partial class MainViewModel
 
         if (snapshot.IsRunning && !wasRunning)
         {
-            await _keepAwake.EnsureRunningAsync(cancellationToken);
             _nextInfo = _nextMetrics = _nextPlayers = DateTimeOffset.MinValue;
             _shutdown.ResetIdle();
         }

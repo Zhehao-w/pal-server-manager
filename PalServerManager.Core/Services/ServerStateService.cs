@@ -212,14 +212,11 @@ public sealed class ServerStateService(AppPaths app, SafeFileService files)
                 version.GetInt32() is < 1 or > WorldSettingsService.CurrentProfileSchema)
                 throw new InvalidOperationException("世界设置初始化记录无效。");
         if (File.Exists(Path.Combine(root, "PendingOperation.json"))) throw new InvalidOperationException("存在未完成操作。");
-        foreach (var path in Directory.EnumerateFiles(root, "*.json", SearchOption.AllDirectories)
-            .Where(path => !path.StartsWith(Path.Combine(root, "Logs") + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)))
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            using var document = JsonDocument.Parse(await File.ReadAllTextAsync(path, cancellationToken));
-            if (document.RootElement.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined)
-                throw new InvalidOperationException($"JSON 内容为空：{Path.GetRelativePath(root, path)}");
-        }
+        // Only live Manager files are authoritative here. Recovery copies and historical
+        // snapshot metadata are checked when they are selected, not on every startup.
+        var defaultsPath = new ServerStatePaths(root).NewWorldDefaultsPath;
+        if (File.Exists(defaultsPath))
+            await ReadRequiredAsync<Dictionary<string, string>>(defaultsPath, cancellationToken);
     }
 
     private static async Task<T> ReadRequiredAsync<T>(string path, CancellationToken cancellationToken)

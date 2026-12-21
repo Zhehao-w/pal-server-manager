@@ -9,8 +9,9 @@ internal static class Program
 
     private static int Main(string[] args)
     {
+        if (!OperatingSystem.IsWindows()) return 5;
         if (args.Length != 2 || !string.Equals(args[0], "--pid", StringComparison.OrdinalIgnoreCase) || !int.TryParse(args[1], out var pid) || pid <= 0) return 2;
-        using var mutex = new Mutex(false, $@"Local\PalServerKeepAwakeNative-v2-{pid}");
+        using var mutex = new Mutex(false, $@"Local\PalServerKeepAwakeNative-v3-{pid}");
         var owns = false;
         try
         {
@@ -21,7 +22,17 @@ internal static class Program
             using (server)
             {
                 if (SetThreadExecutionState(EsContinuous | EsSystemRequired) == 0) return 4;
-                try { server.WaitForExit(); } finally { SetThreadExecutionState(EsContinuous); }
+                try
+                {
+                    // KeepAwakeService only trusts a signal held by the current
+                    // helper after Windows accepted its execution-state request.
+                    using var ready = new EventWaitHandle(false, EventResetMode.ManualReset,
+                        $@"Local\PalServerKeepAwakeReady-v3-{pid}");
+                    ready.Set();
+                    try { server.WaitForExit(); }
+                    finally { ready.Reset(); }
+                }
+                finally { SetThreadExecutionState(EsContinuous); }
             }
             return 0;
         }

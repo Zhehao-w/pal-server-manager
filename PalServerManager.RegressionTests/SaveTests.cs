@@ -89,6 +89,16 @@ internal static partial class RegressionCases
         Equal(WorldDiscoveryStatus.Importable, discovered.Worlds.Single(world => world.WorldUid == parkedUid).Status);
         True(!Directory.Exists(Path.Combine(serverRoot, "Pal", "Saved", "AdminScripts")), "attach created a server-side Manager directory");
 
+        var archive = Path.Combine(state.WorldBackupRoot(activeUid), "historical", "metadata");
+        Directory.CreateDirectory(archive);
+        await File.WriteAllTextAsync(Path.Combine(archive, "manifest.json"), "{incomplete");
+        Equal(ServerStateKind.Ready, (await service.AssessAsync(server)).Kind);
+
+        // The same damage to authoritative state still blocks startup.
+        await File.WriteAllTextAsync(state.NewWorldDefaultsPath, "{incomplete");
+        Equal(ServerStateKind.InvalidState, (await service.AssessAsync(server)).Kind);
+        File.Delete(state.NewWorldDefaultsPath);
+
         // Previously activated state remains readable without its former source directory.
         await files.WriteJsonAsync(service.MarkerPath(server), new StateActivationRecord { ServerId = server.Id, Mode = "Migrated" });
         Equal(ServerStateKind.Ready, (await service.AssessAsync(server)).Kind);

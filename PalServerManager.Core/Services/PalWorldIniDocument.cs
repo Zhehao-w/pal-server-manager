@@ -15,12 +15,34 @@ public sealed class PalWorldIniDocument
         _entries = entries;
     }
 
-    public static PalWorldIniDocument Parse(string content)
+    public static PalWorldIniDocument Parse(string content, bool requireWorldSection = false)
     {
-        const string marker = "OptionSettings=(";
-        var start = content.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
-        if (start < 0) throw new InvalidOperationException("PalWorldSettings.ini 中缺少 OptionSettings。 ");
-        var bodyStart = start + marker.Length;
+        // A section-less fragment is also used when importing standalone settings.
+        var inWorldSection = !requireWorldSection;
+        var seenSection = false;
+        var bodyStart = -1;
+        for (var offset = 0; offset < content.Length;)
+        {
+            var next = content.IndexOf('\n', offset);
+            if (next < 0) next = content.Length;
+            var line = content.AsSpan(offset, next - offset).Trim();
+            offset = next + 1;
+            if (line.StartsWith("["))
+            {
+                if (!seenSection) bodyStart = -1;
+                seenSection = true;
+                inWorldSection = line.Equals("[/Script/Pal.PalGameWorldSettings]", StringComparison.OrdinalIgnoreCase);
+                continue;
+            }
+            var separator = line.IndexOf('=');
+            if (!inWorldSection || separator < 0 ||
+                !line[..separator].Trim().Equals("OptionSettings", StringComparison.OrdinalIgnoreCase)) continue;
+            if (bodyStart >= 0) throw new InvalidOperationException("存在多个 OptionSettings，请先合并重复配置。");
+            var value = line[(separator + 1)..].TrimStart();
+            if (!value.StartsWith("(")) throw new InvalidOperationException("OptionSettings 缺少左括号。");
+            bodyStart = content.AsSpan(0, next).TrimEnd().Length - value.Length + 1;
+        }
+        if (bodyStart < 0) throw new InvalidOperationException("未找到有效的 PalGameWorldSettings 区段或 OptionSettings。");
         var depth = 1;
         var quoted = false;
         var escaped = false;
@@ -36,6 +58,9 @@ public sealed class PalWorldIniDocument
             else if (character == ')' && --depth == 0) { end = index; break; }
         }
         if (end < 0) throw new InvalidOperationException("PalWorldSettings.ini 的 OptionSettings 括号不完整。 ");
+        var lineEnd = content.IndexOf('\n', end);
+        var tail = content[(end + 1)..(lineEnd < 0 ? content.Length : lineEnd)].Trim();
+        if (tail.Length > 0 && tail[0] is not (';' or '#')) throw new InvalidOperationException("OptionSettings 结尾无效。");
         return new PalWorldIniDocument(
             content[..bodyStart],
             content[end..],
@@ -64,10 +89,10 @@ public sealed class PalWorldIniDocument
         WorldSettingsValueValidator.ValidateManagedValue(key, value);
         var entry = _entries.FirstOrDefault(item => string.Equals(item.Key, key, StringComparison.OrdinalIgnoreCase));
         if (entry is null) _entries.Add(new Entry(key, value));
-        else entry.Value = value;
+        else if (entry.Value != value) { entry.Value = value; entry.Original = null; }
     }
 
-    public string Render() => _prefix + string.Join(',', _entries.Select(entry => $"{entry.Key}={entry.Value}")) + _suffix;
+    public string Render() => _prefix + string.Join(',', _entries.Select(entry => entry.Original ?? $"{entry.Key}={entry.Value}")) + _suffix;
 
     public async Task WriteAtomicAsync(string path, CancellationToken cancellationToken = default)
     {
@@ -105,7 +130,9 @@ public sealed class PalWorldIniDocument
     private static List<Entry> SplitEntries(string body)
     {
         var result = new List<Entry>();
+        var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var start = 0;
+        var hasEquals = false;
         var depth = 0;
         var quoted = false;
         var escaped = false;
@@ -120,23 +147,34 @@ public sealed class PalWorldIniDocument
                 if (character == '"') { quoted = !quoted; continue; }
                 if (!quoted)
                 {
+                    if (depth == 0 && character == '=')
+                    {
+                        if (hasEquals) throw new InvalidOperationException("设置项之间缺少逗号。");
+                        hasEquals = true;
+                    }
                     if (character == '(') depth++;
                     else if (character == ')') depth--;
                 }
             }
             if (character != ',' || quoted || depth != 0) continue;
-            var raw = body[start..index].Trim();
+            hasEquals = false;
+            var original = body[start..index];
+            var raw = original.Trim();
             start = index + 1;
             if (raw.Length == 0) continue;
             var equals = raw.IndexOf('=');
-            if (equals <= 0) throw new InvalidOperationException($"无法解析 Palworld 设置项：{raw}");
-            result.Add(new Entry(raw[..equals].Trim(), raw[(equals + 1)..].Trim()));
+            if (equals <= 0) throw new InvalidOperationException("无法解析 Palworld 设置项；请检查 OptionSettings 的逗号和引号。");
+            var key = raw[..equals].Trim();
+            if (!keys.Add(key))
+                throw new InvalidOperationException("OptionSettings 中有重复的设置项，请先合并。");
+            result.Add(new Entry(key, raw[(equals + 1)..].Trim()) { Original = original });
         }
         return result;
     }
 
     private sealed class Entry(string key, string value)
     {
+        public string? Original { get; set; }
         public string Key { get; } = key;
         public string Value { get; set; } = value;
     }

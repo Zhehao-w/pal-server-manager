@@ -10,13 +10,15 @@ public sealed class ServerProcessService(PalContext context, LoggingService log)
     public Task<ServerProcessSnapshot> GetSnapshotAsync(CancellationToken cancellationToken = default) =>
         Task.Run(() => GetSnapshot(), cancellationToken);
 
-    public ServerProcessSnapshot GetSnapshot()
+    public ServerProcessSnapshot GetSnapshot() => GetSnapshot(context.ServerPaths);
+
+    internal static ServerProcessSnapshot GetSnapshot(ServerPaths paths)
     {
         var allowed = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
-            Path.GetFullPath(context.ServerPaths.ServerExe),
-            Path.GetFullPath(context.ServerPaths.ShippingCmdExe),
-            Path.GetFullPath(context.ServerPaths.ShippingExe)
+            Path.GetFullPath(paths.ServerExe),
+            Path.GetFullPath(paths.ShippingCmdExe),
+            Path.GetFullPath(paths.ShippingExe)
         };
 
         Exception? unknown = null;

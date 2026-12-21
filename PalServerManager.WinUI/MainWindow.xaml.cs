@@ -15,6 +15,7 @@ public sealed partial class MainWindow : Window
 {
     public MainViewModel ViewModel { get; }
     private readonly StartupChoice? _startupChoice;
+    private readonly ServerManagerService _manager;
     private readonly AppWindow _appWindow;
     private bool _initialized;
     private bool _allowClose;
@@ -23,6 +24,7 @@ public sealed partial class MainWindow : Window
     {
         ViewModel = viewModel;
         _startupChoice = startupChoice;
+        _manager = manager;
         InitializeComponent();
         VersionRun.Text = $"v{App.Version}";
         Title = $"{App.ProductName} · v{App.Version}";
@@ -136,6 +138,15 @@ public sealed partial class MainWindow : Window
             DefaultButton = ContentDialogButton.Primary
         };
         return await dialog.ShowAsync() switch { ContentDialogResult.Primary => UpdateProtectionDecision.SnapshotAndStart, ContentDialogResult.Secondary => UpdateProtectionDecision.StartOnly, _ => UpdateProtectionDecision.Cancel };
+    }
+
+    private async void CheckStartupConfiguration_Click(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel.IsBusy || sender is not Button button || !button.IsEnabled) return;
+        button.IsEnabled = false;
+        try { await ServerConfigurationDialog.ShowAsync(RootGrid.XamlRoot, _manager); }
+        catch { ViewModel.StatusMessage = "无法完成配置检查，请确认 PalServer 文件仍可访问。"; }
+        finally { button.IsEnabled = true; }
     }
 
     public InfoBarSeverity FeedbackSeverity(bool failed) =>
