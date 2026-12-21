@@ -36,6 +36,7 @@ jobs:
           path: |
             artifacts/release/output/*.zip
             artifacts/release/output/SHA256SUMS.txt
+          compression-level: 0 # The release ZIP is already compressed.
           if-no-files-found: error
 
       - name: Create GitHub Release

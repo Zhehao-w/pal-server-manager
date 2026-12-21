@@ -17,7 +17,7 @@ runs:
       run: dotnet build ./pal-server-manager.slnx -c Release
     - name: Synthetic regression tests
       shell: pwsh
-      run: dotnet run --project ./PalServerManager.RegressionTests -c Release --no-build
+      run: dotnet (Resolve-Path ./PalServerManager.RegressionTests/bin/Release/*/PalServerManager.RegressionTests.dll).Path
     - name: Publish WinUI
       if: inputs.publish == 'true'
       shell: pwsh

@@ -32,5 +32,6 @@ jobs:
         with:
           name: PalServerManager-PR-preview
           path: .\artifacts\WinUI
+          compression-level: 1
           retention-days: 7
           if-no-files-found: error
