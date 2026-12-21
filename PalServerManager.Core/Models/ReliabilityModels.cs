@@ -29,6 +29,7 @@ public sealed class PendingOperation
     public string ToWorldUid { get; set; } = "";
     public string Phase { get; set; } = "Prepared";
     public DateTimeOffset UpdatedUtc { get; set; } = DateTimeOffset.UtcNow;
+    public Dictionary<string, string> DisabledOptions { get; set; } = new();
     public string? RecoverySnapshotPath { get; set; }
     public string? SourcePath { get; set; }
     public string? QuarantinePath { get; set; }
@@ -44,6 +45,7 @@ public sealed class WorldBuildState
 {
     public int SlotId { get; set; }
     public string WorldUid { get; set; } = "";
+    public string? GameVersion { get; set; }
     public string LastSuccessfulBuild { get; set; } = "";
     public DateTimeOffset VerifiedUtc { get; set; }
 }
@@ -62,6 +64,7 @@ public sealed class SnapshotManifest
     public string WorldSettingsProfileHash { get; set; } = "";
     public int PlayerSaveCount { get; set; }
     // Optional so previously created protection snapshots remain readable.
+    public Dictionary<string, string>? WorldOptionSha256 { get; set; }
     public Dictionary<string, string>? PayloadSha256 { get; set; }
     public long? PayloadBytes { get; set; }
 }

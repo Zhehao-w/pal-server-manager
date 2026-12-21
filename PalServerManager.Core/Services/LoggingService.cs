@@ -13,23 +13,8 @@ public sealed class LoggingService(PalContext context)
         await _gate.WaitAsync(cancellationToken);
         try
         {
-            using var mutex = new Mutex(false, @"Local\PalServerAdminLog-v1");
-            var ownsMutex = false;
-            try
-            {
-                try { ownsMutex = mutex.WaitOne(TimeSpan.FromSeconds(5)); }
-                catch (AbandonedMutexException) { ownsMutex = true; }
-                if (!ownsMutex) return;
-
-                Directory.CreateDirectory(context.StatePaths.LogRoot);
-                RotateIfNeeded();
-                var line = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {message}{Environment.NewLine}";
-                await File.AppendAllTextAsync(context.StatePaths.LogPath, line, new UTF8Encoding(true), cancellationToken);
-            }
-            finally
-            {
-                if (ownsMutex) mutex.ReleaseMutex();
-            }
+            // Mutex ownership is thread-affine. Keep acquisition, write and release together.
+            await Task.Run(() => Append(message), cancellationToken);
         }
         catch
         {
@@ -38,6 +23,28 @@ public sealed class LoggingService(PalContext context)
         finally
         {
             _gate.Release();
+        }
+    }
+
+    private void Append(string message)
+    {
+        var name = @"Local\PalServerAdminLog-v1";
+        using var mutex = new Mutex(false, name);
+        var ownsMutex = false;
+        try
+        {
+            try { ownsMutex = mutex.WaitOne(TimeSpan.FromSeconds(5)); }
+            catch (AbandonedMutexException) { ownsMutex = true; }
+            if (!ownsMutex) return;
+
+            Directory.CreateDirectory(context.StatePaths.LogRoot);
+            RotateIfNeeded();
+            var line = $"[{DateTime.Now:yyyy-MM-dd HH:mm:ss}] {message}{Environment.NewLine}";
+            File.AppendAllText(context.StatePaths.LogPath, line, new UTF8Encoding(true));
+        }
+        finally
+        {
+            if (ownsMutex) mutex.ReleaseMutex();
         }
     }
 

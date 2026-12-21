@@ -35,6 +35,7 @@ public sealed partial class SaveSlotService(PalContext context, ServerProcessSer
 
     public async Task<IReadOnlyList<SaveSlotDisplay>> GetDisplaysAsync(SaveSlotRegistry registry, CancellationToken cancellationToken = default)
     {
+        var history = await new PalServerBuildService(context, files).LoadAsync(cancellationToken);
         return await Task.Run(() => registry.Slots.OrderBy(slot => slot.Id).Select(slot =>
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -44,7 +45,10 @@ public sealed partial class SaveSlotService(PalContext context, ServerProcessSer
             var level = new FileInfo(levelPath);
             var playersPath = Path.Combine(path, slot.WorldGuid, "Players");
             var playerCount = Directory.Exists(playersPath) ? Directory.EnumerateFiles(playersPath, "*.sav").Count(file => !Path.GetFileName(file).EndsWith("_dps.sav", StringComparison.OrdinalIgnoreCase)) : 0;
-            return new SaveSlotDisplay(slot.Id, slot.Tag, slot.Id == registry.ActiveSlotId ? "当前" : "待选", slot.WorldGuid, $"{level.Length / (1024d * 1024d):N2} MB", playerCount.ToString(CultureInfo.InvariantCulture), level.LastWriteTime.ToString("yyyy-MM-dd HH:mm"));
+            return new SaveSlotDisplay(slot.Id, slot.Tag, slot.Id == registry.ActiveSlotId ? "当前" : "待选", slot.WorldGuid, $"{level.Length / (1024d * 1024d):N2} MB", playerCount.ToString(CultureInfo.InvariantCulture), level.LastWriteTime.ToString("yyyy-MM-dd HH:mm"))
+            {
+                LastVersion = history.Worlds.GetValueOrDefault(slot.WorldGuid)?.GameVersion ?? "版本未记录"
+            };
         }).ToArray(), cancellationToken);
     }
 

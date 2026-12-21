@@ -57,7 +57,7 @@ If PalServer has not created a world yet, start it once outside the Manager, wai
 
 ## Migrating an Existing Server
 
-1. Stop PalServer on the old PC, then copy its `PalServer/Saved` data to the new PC.
+1. Stop PalServer on the old PC, then copy its entire `PalServer/Pal/Saved` directory to the new PC.
 2. Launch PalServerManager and select the copied `PalServer.exe`.
 3. Attach the current `SaveGames\0` world in place.
 4. Explicitly import any additional copied canonical folders such as `0 - Slot NNN - <tag>`; when safe, the Manager adopts them in place without requiring prior Manager state.
@@ -68,9 +68,15 @@ External worlds use the safe copy-and-verify import path, and their original sou
 
 Manager state is local to the PC and stored under `%LOCALAPPDATA%\PalServerManager`, separate from the application and PalServer installation. PalServer saves and configuration remain under the server installation, and `SaveGames\0` is always the active world.
 
-Operations fail closed when world identity is ambiguous, Manager state is incomplete, or recovery work remains unresolved. Rescanning is read-only and does not guess which data is authoritative. World switching, rollback, and inactive-world deletion use verified protective snapshots and transaction records.
+Operations fail closed when world identity is ambiguous, Manager state is incomplete, or recovery work remains unresolved. Rescanning is read-only and does not guess which data is authoritative. World switching uses a transaction journal. Rollback and inactive-world deletion also create verified protective snapshots.
 
 When a managed settings profile takes precedence, `WorldOption.sav` or `WorldOptions.sav` overrides are backed up and disabled under a reversible name rather than silently deleted. Keep independent backups of important worlds.
+
+## Palworld 1.1
+
+The manager targets the [1.1.0 dedicated server guide](https://docs.palworldgame.com/). REST compatibility is checked with synthetic responses. Before upgrading a live world, stop PalServer and back up both `PalServer/Pal/Saved` and `%LOCALAPPDATA%\PalServerManager` independently. Test a copy on Windows through start, save, shutdown and reload.
+
+Version detection now includes the Shipping binaries. Expect a one-time snapshot prompt for each existing world, and another after a restore. The game version comes from REST after launch. A snapshot restores world data, not server binaries.
 
 ## Build and Test
 

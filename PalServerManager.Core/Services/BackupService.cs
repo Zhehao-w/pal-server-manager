@@ -83,6 +83,7 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
             VerifyPayload(sourcePath, candidate);
             VerifyPayload(worldPath, protectionPath);
             await journal.WriteAsync(operation, "CandidateVerified", cancellationToken);
+            processes.RequireStopped();
             checkpoint?.Invoke(BackupCheckpoint.BeforeActiveReplace, worldPath);
             Directory.CreateDirectory(oldPayload);
             foreach (var item in EnumeratePayload(worldPath).ToArray())
@@ -104,6 +105,7 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
             }
             VerifyPayload(sourcePath, worldPath);
             if (backup.RestoreWorldSettings) await RestoreProfileFromManifestAsync(registry, sourcePath, cancellationToken);
+            await new PalServerBuildService(context, files).InvalidateAsync(worldGuid, cancellationToken);
             await journal.WriteAsync(operation, "WorldVerified", cancellationToken);
         }
         catch (Exception restoreError)
@@ -306,6 +308,12 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
         // An interrupted or failed copy remains visibly incomplete and is never
         // listed as a valid backup. The authoritative world is untouched.
         CopyPayload(worldPath, incomplete, cancellationToken);
+        // Archive local overrides separately. Restore must retain the live overrides.
+        foreach (var nameInWorld in WorldOptionService.FileNames)
+        {
+            var source = PathSafety.RequireInside(worldPath, Path.Combine(worldPath, nameInWorld));
+            if (File.Exists(source)) File.Copy(source, Path.Combine(incomplete, nameInWorld));
+        }
         // A freshly created world has no player saves and may not have a Players directory yet.
         Directory.CreateDirectory(Path.Combine(incomplete, "Players"));
         checkpoint?.Invoke(BackupCheckpoint.AfterCopyBeforeVerify, incomplete);
@@ -360,6 +368,8 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
             !string.Equals(Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(manifest.WorldSettingsProfile, SafeFileService.DefaultJsonOptions))),
                 manifest.WorldSettingsProfileHash, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("备份清单的世界设置校验失败。");
+        if (manifest.WorldOptionSha256 is not null && !HashMapsEqual(manifest.WorldOptionSha256, OptionHashes(path)))
+            throw new InvalidOperationException("快照中的 WorldOption 校验失败。");
         if (manifest.PayloadSha256 is not null)
         {
             var actual = PayloadHashes(path);
@@ -369,6 +379,10 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
             if (manifest.PayloadBytes != PayloadBytes(path)) throw new InvalidOperationException("备份清单的文件大小不匹配。");
         }
     }
+
+    private static Dictionary<string, string> OptionHashes(string root) => WorldOptionService.FileNames
+        .Where(name => File.Exists(Path.Combine(root, name)))
+        .ToDictionary(name => name, name => HashFile(Path.Combine(root, name)));
 
     private static long PayloadBytes(string root) => PayloadFiles(root).Sum(path => new FileInfo(path).Length);
 
@@ -444,6 +458,7 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
             WorldSettingsProfile = profile,
             WorldSettingsProfileHash = Convert.ToHexString(SHA256.HashData(profileBytes)),
             PlayerSaveCount = CountPlayerSaves(worldPath),
+            WorldOptionSha256 = OptionHashes(worldPath),
             PayloadSha256 = PayloadHashes(destination),
             PayloadBytes = PayloadBytes(destination)
         };

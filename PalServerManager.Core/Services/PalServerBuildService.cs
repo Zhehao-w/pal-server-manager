@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -10,22 +9,37 @@ public sealed partial class PalServerBuildService(PalContext context, SafeFileSe
 {
     public async Task<string> GetCurrentBuildAsync(CancellationToken cancellationToken = default)
     {
-        var steamApps = Directory.GetParent(Directory.GetParent(context.ServerPaths.ServerRoot)?.FullName ?? "")?.FullName;
-        var manifest = steamApps is null ? null : Path.Combine(steamApps, "appmanifest_2394010.acf");
-        if (manifest is not null && File.Exists(manifest))
+        var paths = context.ServerPaths;
+        if (!File.Exists(paths.ServerExe)) throw new FileNotFoundException("找不到 PalServer.exe。", paths.ServerExe);
+        var parts = new List<string>();
+        var parent = Directory.GetParent(paths.ServerRoot);
+        if (parent?.Name.Equals("common", StringComparison.OrdinalIgnoreCase) == true && parent.Parent is { } steamApps)
         {
-            var content = await File.ReadAllTextAsync(manifest, cancellationToken);
-            var match = BuildIdRegex().Match(content);
-            if (match.Success) return "steam:" + match.Groups[1].Value;
+            var manifest = Path.Combine(steamApps.FullName, "appmanifest_2394010.acf");
+            if (File.Exists(manifest))
+            {
+                var match = BuildIdRegex().Match(await File.ReadAllTextAsync(manifest, cancellationToken));
+                if (match.Success) parts.Add("steam:" + match.Groups[1].Value);
+            }
         }
-        if (File.Exists(context.ServerPaths.ServerExe))
+
+        // SteamCMD and copied installations may have no manifest. The launcher
+        // can stay unchanged across updates to the actual game binaries.
+        foreach (var path in new[] { paths.ServerExe, paths.ShippingExe, paths.ShippingCmdExe })
         {
-            var version = FileVersionInfo.GetVersionInfo(context.ServerPaths.ServerExe).FileVersion;
-            if (!string.IsNullOrWhiteSpace(version)) return "file:" + version;
-            await using var stream = new FileStream(context.ServerPaths.ServerExe, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, true);
-            return "sha256:" + Convert.ToHexString(await SHA256.HashDataAsync(stream, cancellationToken));
+            if (!File.Exists(path)) continue;
+            await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, true);
+            var hash = await SHA256.HashDataAsync(stream, cancellationToken);
+            parts.Add(Path.GetFileName(path) + ":" + Convert.ToHexString(hash));
         }
-        throw new FileNotFoundException("找不到 PalServer.exe，无法识别服务器版本。", context.ServerPaths.ServerExe);
+        return string.Join("|", parts);
+    }
+
+    public async Task InvalidateAsync(string worldUid, CancellationToken ct)
+    {
+        var state = await LoadAsync(ct);
+        if (state.Worlds.Remove(worldUid))
+            await files.WriteJsonAsync(context.StatePaths.BuildStatePath, state, keepPrevious: true, cancellationToken: ct);
     }
 
     public async Task<BuildStateDocument> LoadAsync(CancellationToken cancellationToken = default)
@@ -46,10 +60,10 @@ public sealed partial class PalServerBuildService(PalContext context, SafeFileSe
         return !state.Worlds.TryGetValue(worldUid, out var item) || !string.Equals(item.LastSuccessfulBuild, build, StringComparison.Ordinal);
     }
 
-    public async Task MarkSuccessfulAsync(SaveSlot slot, string build, CancellationToken cancellationToken = default)
+    public async Task MarkSuccessfulAsync(SaveSlot slot, string build, CancellationToken cancellationToken = default, string? gameVersion = null)
     {
         var state = await LoadAsync(cancellationToken);
-        state.Worlds[slot.WorldGuid] = new WorldBuildState { SlotId = slot.Id, WorldUid = slot.WorldGuid, LastSuccessfulBuild = build, VerifiedUtc = DateTimeOffset.UtcNow };
+        state.Worlds[slot.WorldGuid] = new WorldBuildState { SlotId = slot.Id, WorldUid = slot.WorldGuid, LastSuccessfulBuild = build, GameVersion = gameVersion, VerifiedUtc = DateTimeOffset.UtcNow };
         await files.WriteJsonAsync(context.StatePaths.BuildStatePath, state, keepPrevious: true, cancellationToken: cancellationToken);
     }
 

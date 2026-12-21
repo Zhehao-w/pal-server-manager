@@ -78,7 +78,10 @@
                 <DataTemplate>
                   <Grid Height="40" Padding="12,0" ColumnSpacing="10">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="45" /><ColumnDefinition Width="1.1*" MinWidth="110" /><ColumnDefinition Width="58" /><ColumnDefinition Width="2.1*" MinWidth="180" /><ColumnDefinition Width="76" /><ColumnDefinition Width="58" /><ColumnDefinition Width="1.1*" MinWidth="116" /></Grid.ColumnDefinitions>
-                    <TextBlock Text="{Binding Id}" Style="{StaticResource TableCellTextStyle}" /><TextBlock Grid.Column="1" Text="{Binding Tag}" Style="{StaticResource TableCellTextStyle}" TextTrimming="CharacterEllipsis" /><TextBlock Grid.Column="2" Text="{Binding State}" Style="{StaticResource TableCellTextStyle}" /><TextBlock Grid.Column="3" Text="{Binding WorldUid}" Style="{StaticResource TableCellTextStyle}" TextTrimming="CharacterEllipsis" FontFamily="Cascadia Mono, Consolas" FontSize="11" /><TextBlock Grid.Column="4" Text="{Binding Size}" Style="{StaticResource TableCellTextStyle}" /><TextBlock Grid.Column="5" Text="{Binding Players}" Style="{StaticResource TableCellTextStyle}" /><TextBlock Grid.Column="6" Text="{Binding Updated}" Style="{StaticResource TableCellTextStyle}" FontSize="11" />
+                    <TextBlock Text="{Binding Id}" Style="{StaticResource TableCellTextStyle}" /><StackPanel Grid.Column="1" VerticalAlignment="Center">
+                      <TextBlock Text="{Binding Tag}" TextTrimming="CharacterEllipsis" />
+                      <TextBlock Text="{Binding LastVersion}" FontSize="11" Foreground="{StaticResource PalMutedTextBrush}" TextTrimming="CharacterEllipsis" />
+                    </StackPanel><TextBlock Grid.Column="2" Text="{Binding State}" Style="{StaticResource TableCellTextStyle}" /><TextBlock Grid.Column="3" Text="{Binding WorldUid}" Style="{StaticResource TableCellTextStyle}" TextTrimming="CharacterEllipsis" FontFamily="Cascadia Mono, Consolas" FontSize="11" /><TextBlock Grid.Column="4" Text="{Binding Size}" Style="{StaticResource TableCellTextStyle}" /><TextBlock Grid.Column="5" Text="{Binding Players}" Style="{StaticResource TableCellTextStyle}" /><TextBlock Grid.Column="6" Text="{Binding Updated}" Style="{StaticResource TableCellTextStyle}" FontSize="11" />
                   </Grid>
                 </DataTemplate>
               </ListView.ItemTemplate>

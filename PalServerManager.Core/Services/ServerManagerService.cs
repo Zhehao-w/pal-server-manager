@@ -10,7 +10,7 @@ public sealed class ServerManagerService(
 {
     private readonly SemaphoreSlim _operationGate = new(1, 1);
     public Func<WorldOptionConflict, Task<WorldOptionDecision>>? ResolveWorldOptionAsync { get; set; }
-    public Func<SaveSlot, string, Task<UpdateProtectionDecision>>? ResolveUpdateProtectionAsync { get; set; }
+    public Func<SaveSlot, string, string?, Task<UpdateProtectionDecision>>? ResolveUpdateProtectionAsync { get; set; }
     public bool IsBusy => _operationGate.CurrentCount == 0;
 
     public Task SaveAsync(CancellationToken ct = default) => RunExclusiveAsync("保存世界", async token =>
@@ -32,51 +32,8 @@ public sealed class ServerManagerService(
     }, ct);
     public Task StartActiveAsync(CancellationToken ct = default) => RunExclusiveAsync("启动服务器", StartActiveTransactionalAsync, ct);
 
-    public Task SwitchAndStartAsync(int slotId, CancellationToken ct = default) => RunExclusiveAsync("切换存档并启动服务器", async token =>
-    {
-        var original = await slots.LoadAsync(token);
-        await identity.AuditOrThrowAsync(original, cancellationToken: token);
-        var current = slots.GetSlot(original, original.ActiveSlotId);
-        var target = slots.GetSlot(original, slotId);
-        if (current.Id == target.Id) { await StartActiveTransactionalAsync(token); return; }
-        await PrepareTargetAsync(original, target, token);
-        var runtimeIni = await File.ReadAllBytesAsync(context.ServerPaths.SettingsPath, token);
-        var userIni = await File.ReadAllBytesAsync(context.ServerPaths.UserSettingsPath, token);
-        var op = new PendingOperation { Type = "SwitchAndStart", FromSlot = current.Id, FromWorldUid = current.WorldGuid, ToSlot = target.Id, ToWorldUid = target.WorldGuid };
-        var switched = false;
-        await journal.WriteAsync(op, "Prepared", token);
-        try
-        {
-            await worldSettings.ApplyProfileToRuntimeAsync(target.Id, target.WorldGuid, token);
-            await journal.WriteAsync(op, "ProfileApplied", token);
-            await slots.SwitchAsync(original, target.Id, token);
-            switched = true;
-            await journal.WriteAsync(op, "SaveMoved", token);
-            await StartProcessAndVerifyAsync(target, token);
-            await journal.WriteAsync(op, "WorldVerified", token);
-            await builds.MarkSuccessfulAsync(target, await builds.GetCurrentBuildAsync(token), token);
-            await identity.AuditOrThrowAsync(await slots.LoadAsync(token), checkInterruptedOperation: false, cancellationToken: token);
-            await journal.WriteAsync(op, "Completed", token);
-            journal.Complete();
-        }
-        catch (Exception originalError)
-        {
-            var recovery = new List<Exception>();
-            await StopWithoutSavingForRecoveryAsync(recovery);
-            if (switched)
-            {
-                try { await slots.SwitchAsync(await slots.LoadAsync(), current.Id); }
-                catch (Exception error) { recovery.Add(error); }
-            }
-            await RestoreFileAsync(context.ServerPaths.SettingsPath, runtimeIni, recovery);
-            await RestoreFileAsync(context.ServerPaths.UserSettingsPath, userIni, recovery);
-            try { await identity.AuditOrThrowAsync(await slots.LoadAsync(), checkInterruptedOperation: false); }
-            catch (Exception error) { recovery.Add(error); }
-            if (recovery.Count == 0) journal.Complete();
-            if (recovery.Count > 0) throw new AggregateException($"切档失败，且自动恢复未能完全验证。事务记录已保留在 {context.StatePaths.PendingOperationPath}。", new[] { originalError }.Concat(recovery));
-            throw;
-        }
-    }, ct);
+    public Task SwitchAndStartAsync(int slotId, CancellationToken ct = default) =>
+        RunExclusiveAsync("切换存档并启动服务器", token => StartTransactionalAsync(slotId, token), ct);
 
     public Task CreateAndStartAsync(string tag, NewWorldSettingsChoice settings, CancellationToken ct = default) =>
         RunExclusiveAsync("创建并启动新存档", token => CreateAndStartCoreAsync(tag, settings, token), ct);
@@ -102,69 +59,105 @@ public sealed class ServerManagerService(
     public Task RunExclusiveAsync(string description, Func<CancellationToken, Task> operation, CancellationToken ct = default) =>
         RunExclusiveAsync(description, async token => { await operation(token); return true; }, ct);
 
-    private async Task StartActiveTransactionalAsync(CancellationToken ct)
+    private Task StartActiveTransactionalAsync(CancellationToken ct) => StartTransactionalAsync(null, ct);
+
+    private async Task StartTransactionalAsync(int? slotId, CancellationToken ct)
     {
+        processes.RequireStopped();
         var registry = await slots.LoadAsync(ct);
         await identity.AuditOrThrowAsync(registry, cancellationToken: ct);
-        var active = slots.GetSlot(registry, registry.ActiveSlotId);
-        await PrepareTargetAsync(registry, active, ct);
+        var current = slots.GetSlot(registry, registry.ActiveSlotId);
+        var target = slots.GetSlot(registry, slotId ?? current.Id);
+        slots.ValidateSlot(registry, target.Id);
+        var conflicts = worldOptions.Detect(registry, target.Id);
+        foreach (var conflict in conflicts)
+        {
+            if (ResolveWorldOptionAsync is null || await ResolveWorldOptionAsync(conflict) != WorldOptionDecision.BackupAndDisable)
+                throw new OperationCanceledException("检测到 WorldOption 文件，用户取消了启动。");
+        }
+
+        var op = new PendingOperation
+        {
+            Type = current.Id == target.Id ? "Start" : "SwitchAndStart",
+            FromSlot = current.Id, FromWorldUid = current.WorldGuid,
+            ToSlot = target.Id, ToWorldUid = target.WorldGuid
+        };
+        var build = await builds.GetCurrentBuildAsync(ct);
+        var previous = (await builds.LoadAsync(ct)).Worlds.GetValueOrDefault(target.WorldGuid);
+        var firstLaunch = previous?.LastSuccessfulBuild != build;
+        if (firstLaunch)
+        {
+            var decision = ResolveUpdateProtectionAsync is null ? UpdateProtectionDecision.SnapshotAndStart
+                : await ResolveUpdateProtectionAsync(target, build, previous?.GameVersion);
+            if (decision == UpdateProtectionDecision.Cancel) throw new OperationCanceledException("用户取消了首次版本启动。");
+            if (decision == UpdateProtectionDecision.SnapshotAndStart)
+                op.RecoverySnapshotPath = (await backups.CreatePreUpdateSnapshotAsync(registry, target.Id, build, ct)).Path;
+        }
+
         var runtimeIni = await File.ReadAllBytesAsync(context.ServerPaths.SettingsPath, ct);
         var userIni = await File.ReadAllBytesAsync(context.ServerPaths.UserSettingsPath, ct);
-        var op = new PendingOperation { Type = "Start", FromSlot = active.Id, FromWorldUid = active.WorldGuid, ToSlot = active.Id, ToWorldUid = active.WorldGuid };
+        foreach (var conflict in conflicts)
+            op.DisabledOptions.Add(conflict.FilePath, WorldOptionService.DisabledPath(conflict));
+        var renamed = new Stack<WorldOptionConflict>();
+        using var launch = new ServerProcessService.Launch();
+        var switched = false;
+        processes.RequireStopped();
         await journal.WriteAsync(op, "Prepared", ct);
         try
         {
-            await worldSettings.ApplyProfileToRuntimeAsync(active.Id, active.WorldGuid, ct);
+            processes.RequireStopped();
+            foreach (var conflict in conflicts)
+            {
+                var disabled = WorldOptionService.Disable(conflict, op.DisabledOptions[conflict.FilePath]);
+                renamed.Push(conflict);
+                await worldOptions.LogDisabledAsync(conflict, disabled, ct);
+            }
+            await worldSettings.ApplyProfileToRuntimeAsync(target.Id, target.WorldGuid, ct);
             await journal.WriteAsync(op, "ProfileApplied", ct);
-            await slots.SetWorldGuidAsync(active.WorldGuid, ct);
-            await journal.WriteAsync(op, "DedicatedServerNameUpdated", ct);
-            await StartProcessAndVerifyAsync(active, ct);
+            if (current.Id != target.Id)
+            {
+                await slots.SwitchAsync(registry, target.Id, ct);
+                switched = true;
+                await journal.WriteAsync(op, "SaveMoved", ct);
+            }
+            else
+            {
+                await slots.SetWorldGuidAsync(target.WorldGuid, ct);
+                await journal.WriteAsync(op, "DedicatedServerNameUpdated", ct);
+            }
+
+            await processes.StartAsync(launch, ct);
+            await keepAwake.EnsureRunningAsync(ct);
+            var info = await WaitForRestReadyAsync(TimeSpan.FromSeconds(firstLaunch ? 240 : 90), ct);
+            await keepAwake.EnsureRunningAsync(ct);
+            if (!string.Equals(info.WorldGuid, target.WorldGuid, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException($"启动后的世界 UID 不匹配。预期 {target.WorldGuid}，实际 {info.WorldGuid}。");
             await journal.WriteAsync(op, "WorldVerified", ct);
-            await builds.MarkSuccessfulAsync(active, await builds.GetCurrentBuildAsync(ct), ct);
+            await identity.AuditOrThrowAsync(await slots.LoadAsync(ct), checkInterruptedOperation: false, cancellationToken: ct);
+            await builds.MarkSuccessfulAsync(target, build, ct, info.Version);
+            await log.WriteAsync($"Server is ready: {info.ServerName} ({info.Version}), world {info.WorldGuid}.", ct);
             await journal.WriteAsync(op, "Completed", ct);
             journal.Complete();
         }
-        catch
+        catch (Exception originalError)
         {
             var recovery = new List<Exception>();
-            await StopWithoutSavingForRecoveryAsync(recovery);
-            await RestoreFileAsync(context.ServerPaths.SettingsPath, runtimeIni, recovery);
-            await RestoreFileAsync(context.ServerPaths.UserSettingsPath, userIni, recovery);
-            if (recovery.Count == 0) journal.Complete();
-            if (recovery.Count > 0) throw new AggregateException("启动失败且运行配置未能完全恢复；事务记录已保留。", recovery);
+            try
+            {
+                await processes.StopLaunchAsync(launch);
+                if (switched) await slots.SwitchAsync(await slots.LoadAsync(), current.Id);
+                foreach (var conflict in renamed)
+                    File.Move(op.DisabledOptions[conflict.FilePath], conflict.FilePath);
+                await RestoreFileAsync(context.ServerPaths.SettingsPath, runtimeIni, recovery);
+                await RestoreFileAsync(context.ServerPaths.UserSettingsPath, userIni, recovery);
+                await identity.AuditOrThrowAsync(await slots.LoadAsync(), checkInterruptedOperation: false);
+            }
+            catch (Exception error) { recovery.Add(error); }
+            if (recovery.Count > 0)
+                throw new AggregateException($"启动失败，自动恢复未能完全验证。事务记录已保留在 {context.StatePaths.PendingOperationPath}。", new[] { originalError }.Concat(recovery));
+            journal.Complete();
             throw;
         }
-    }
-
-    private async Task PrepareTargetAsync(SaveSlotRegistry registry, SaveSlot target, CancellationToken ct)
-    {
-        slots.ValidateSlot(registry, target.Id);
-        foreach (var conflict in worldOptions.Detect(registry, target.Id))
-        {
-            var decision = ResolveWorldOptionAsync is null ? WorldOptionDecision.Cancel : await ResolveWorldOptionAsync(conflict);
-            if (decision != WorldOptionDecision.BackupAndDisable)
-                throw new OperationCanceledException("检测到 WorldOption 文件，用户取消了启动。");
-            await worldOptions.BackupAndDisableAsync(conflict, ct);
-        }
-        var build = await builds.GetCurrentBuildAsync(ct);
-        if (!await builds.NeedsProtectionAsync(target.WorldGuid, build, ct)) return;
-        var decision2 = ResolveUpdateProtectionAsync is null ? UpdateProtectionDecision.SnapshotAndStart : await ResolveUpdateProtectionAsync(target, build);
-        if (decision2 == UpdateProtectionDecision.Cancel) throw new OperationCanceledException("用户取消了首次版本启动。");
-        if (decision2 == UpdateProtectionDecision.SnapshotAndStart) await backups.CreatePreUpdateSnapshotAsync(registry, target.Id, build, ct);
-    }
-
-    private async Task StartProcessAndVerifyAsync(SaveSlot expected, CancellationToken ct)
-    {
-        await processes.StartAsync(ct);
-        await keepAwake.EnsureRunningAsync(ct);
-        var info = await WaitForRestReadyAsync(TimeSpan.FromSeconds(90), ct);
-        await keepAwake.EnsureRunningAsync(ct);
-        if (!string.Equals(info.WorldGuid, expected.WorldGuid, StringComparison.OrdinalIgnoreCase))
-        {
-            await processes.ForceStopAsync(CancellationToken.None);
-            throw new InvalidOperationException($"启动后的世界 UID 不匹配。预期 {expected.WorldGuid}，实际 {info.WorldGuid}；已不保存强制关闭服务器。");
-        }
-        await log.WriteAsync($"Server is ready: {info.ServerName} ({info.Version}), world {info.WorldGuid}.", ct);
     }
 
     private async Task<bool> SaveAndStopCoreAsync(CancellationToken ct, string message = "Server maintenance: shutting down in 10 seconds.")
@@ -206,16 +199,19 @@ public sealed class ServerManagerService(
             : null;
         var runtimeIni = await File.ReadAllBytesAsync(context.ServerPaths.SettingsPath, ct);
         var userIni = await File.ReadAllBytesAsync(context.ServerPaths.UserSettingsPath, ct);
+        using var launch = new ServerProcessService.Launch();
+        processes.RequireStopped();
         var op = new PendingOperation { Type = "CreateAndStart", FromSlot = current.Id, FromWorldUid = current.WorldGuid, ToSlot = newId };
         await journal.WriteAsync(op, "Prepared", ct);
         try
         {
             var values = await worldSettings.PrepareNewWorldRuntimeAsync(choice, current.Id, current.WorldGuid, ct);
             await journal.WriteAsync(op, "ProfileApplied", ct);
+            processes.RequireStopped();
             Directory.Move(context.ServerPaths.ActivePath, transactionOld);
             Directory.CreateDirectory(context.ServerPaths.ActivePath);
             await slots.ClearWorldGuidForGenerationAsync(ct);
-            await processes.StartAsync(ct); await keepAwake.EnsureRunningAsync(ct);
+            await processes.StartAsync(launch, ct); await keepAwake.EnsureRunningAsync(ct);
             var info = await WaitForRestReadyAsync(TimeSpan.FromSeconds(120), ct);
             await keepAwake.EnsureRunningAsync(ct);
             if (!Guid.TryParseExact(info.WorldGuid, "N", out var generatedGuid))
@@ -235,14 +231,14 @@ public sealed class ServerManagerService(
             await slots.SetWorldGuidAsync(generatedUid, ct); await slots.SaveAsync(registry, ct);
             op.ToWorldUid = generatedUid;
             await identity.AuditOrThrowAsync(registry, checkInterruptedOperation: false, cancellationToken: ct);
-            await builds.MarkSuccessfulAsync(slots.GetSlot(registry, newId), await builds.GetCurrentBuildAsync(ct), ct);
+            await builds.MarkSuccessfulAsync(slots.GetSlot(registry, newId), await builds.GetCurrentBuildAsync(ct), ct, info.Version);
             await journal.WriteAsync(op, "Completed", ct); journal.Complete();
         }
         catch (Exception originalError)
         {
             var recovery = new List<Exception>();
             await RecoverCreateAndStartAsync(newId, transactionOld, currentParked, originalRegistry, runtimeIni, userIni,
-                originalBuildState, recovery);
+                originalBuildState, recovery, launch);
             if (recovery.Count == 0) journal.Complete();
             if (recovery.Count > 0)
                 throw new AggregateException("新世界创建失败，且旧世界未能完全自动恢复；事务记录已保留。", new[] { originalError }.Concat(recovery));
@@ -258,9 +254,11 @@ public sealed class ServerManagerService(
         byte[] runtimeIni,
         byte[] userIni,
         byte[]? originalBuildState,
-        List<Exception> recovery)
+        List<Exception> recovery,
+        ServerProcessService.Launch? launch = null)
     {
-        await StopWithoutSavingForRecoveryAsync(recovery);
+        try { await processes.StopLaunchAsync(launch); }
+        catch (Exception error) { recovery.Add(error); return; }
 
         var temporaryAuthority = Directory.Exists(transactionOld);
         var parkedAuthority = Directory.Exists(currentParked);
@@ -304,8 +302,6 @@ public sealed class ServerManagerService(
         catch (Exception error) { recovery.Add(error); }
     }
 
-    private async Task StopWithoutSavingForRecoveryAsync(List<Exception> errors)
-    { if (!processes.GetSnapshot().IsRunning) return; try { await processes.ForceStopAsync(CancellationToken.None); } catch (Exception e) { errors.Add(e); } }
     private async Task RestoreFileAsync(string path, byte[] content, List<Exception> errors)
     { try { await safeFiles.WriteBytesAsync(path, content, keepPrevious: true); } catch (Exception e) { errors.Add(e); } }
     private async Task RestoreOptionalFileAsync(string path, byte[]? content, List<Exception> errors)

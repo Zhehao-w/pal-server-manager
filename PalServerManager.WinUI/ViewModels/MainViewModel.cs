@@ -40,6 +40,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private bool _hasRestSuccess;
     private int _automaticActionStarted;
     private bool _hasPlayerSnapshot;
+    private DateTimeOffset _lastPlayerSample;
+    private static readonly TimeSpan MaxSampleGap = TimeSpan.FromSeconds(30);
     private bool _initializingSettings;
     private long _settingsWriteRevision;
 
@@ -414,6 +416,11 @@ public partial class MainViewModel : ObservableObject, IDisposable
             try
             {
                 var now = DateTimeOffset.Now;
+                if (_hasPlayerSnapshot && now - _lastPlayerSample > MaxSampleGap)
+                {
+                    _hasPlayerSnapshot = false;
+                    _emptySince = null;
+                }
                 if (_scheduledAt is { } scheduled)
                 {
                     var remaining = scheduled - now;
@@ -428,7 +435,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
                             _ = AnnounceSafeAsync($"Server shutdown in {FormatAnnouncement(threshold)}. The world will be saved first.");
                     }
                     _lastScheduleRemainingSeconds = remaining.TotalSeconds;
-                    if (remaining <= TimeSpan.Zero && Interlocked.CompareExchange(ref _automaticActionStarted, 1, 0) == 0)
+                    if (!IsBusy && remaining <= TimeSpan.Zero && Interlocked.CompareExchange(ref _automaticActionStarted, 1, 0) == 0)
                     {
                         var powerOff = SchedulePowerOff;
                         _scheduledAt = null;
@@ -444,9 +451,10 @@ public partial class MainViewModel : ObservableObject, IDisposable
                     var remaining = duration - (now - emptySince);
                     if (!IsBusy && remaining > TimeSpan.Zero)
                         StatusMessage = $"当前无人在线，{FormatCountdown(remaining)} 后自动保存并关服{(IdleShutdownPowerOff ? "、关闭电脑" : "")}；有玩家加入会取消计时。";
-                    if (remaining <= TimeSpan.Zero && Interlocked.CompareExchange(ref _automaticActionStarted, 1, 0) == 0)
+                    if (!IsBusy && remaining <= TimeSpan.Zero && Interlocked.CompareExchange(ref _automaticActionStarted, 1, 0) == 0)
                     {
-                        if (await ConfirmEmptyServerAsync(cancellationToken))
+                        if (await ConfirmEmptyServerAsync(cancellationToken) && !IsBusy && IsServerRunning &&
+                            IdleShutdownEnabled && _scheduledAt is null && _emptySince == emptySince)
                         {
                             var powerOff = IdleShutdownPowerOff;
                             await RunOperationAsync(powerOff ? "空服保存关服并关闭电脑" : "空服保存并关服",
@@ -484,7 +492,15 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     private async Task RefreshProcessAsync(DateTimeOffset now, CancellationToken cancellationToken)
     {
-        var snapshot = await _processes.GetSnapshotAsync(cancellationToken);
+        ServerProcessSnapshot snapshot;
+        try { snapshot = await _processes.GetSnapshotAsync(cancellationToken); }
+        catch (InvalidOperationException)
+        {
+            ServerState = "状态未知";
+            _hasPlayerSnapshot = false;
+            _emptySince = null;
+            throw;
+        }
         var wasRunning = IsServerRunning;
         IsServerRunning = snapshot.IsRunning;
         ServerState = snapshot.IsRunning ? "运行中" : "已关闭";
@@ -556,7 +572,10 @@ public partial class MainViewModel : ObservableObject, IDisposable
         try
         {
             var players = await _rest.GetPlayersAsync(cancellationToken);
-            await RefreshRosterAsync(players, PlayerPresenceMode.OnlineSnapshot, DateTimeOffset.Now, cancellationToken);
+            var sampledAt = DateTimeOffset.Now;
+            if (sampledAt - _lastPlayerSample > MaxSampleGap) _emptySince = null;
+            _lastPlayerSample = sampledAt;
+            await RefreshRosterAsync(players, PlayerPresenceMode.OnlineSnapshot, sampledAt, cancellationToken);
             _lastPlayerCount = players.Count;
             _hasPlayerSnapshot = true;
             if (_lastPlayerCount > 0)
@@ -572,6 +591,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
+            _hasPlayerSnapshot = false;
+            _emptySince = null;
             MarkRestFailure(RestEndpoint.Players, exception);
             await RefreshRosterAsync(null, PlayerPresenceMode.Unknown, DateTimeOffset.Now, cancellationToken);
         }
@@ -599,6 +620,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
         }
         catch (Exception exception) when (exception is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
+            _hasPlayerSnapshot = false;
+            _emptySince = null;
             MarkRestFailure(RestEndpoint.Players, exception);
             StatusMessage = "空服确认失败，自动关服已推迟；将在重新确认空服后重新计时。";
             return false;

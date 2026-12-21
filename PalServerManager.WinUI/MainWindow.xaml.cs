@@ -198,21 +198,25 @@ public sealed partial class MainWindow : Window
         return await ShowConfirmationAsync("确认备份并停用", "原文件会被可逆地重命名并保留，不会删除。确定继续吗？") ? WorldOptionDecision.BackupAndDisable : WorldOptionDecision.Cancel;
     }
 
-    private async Task<UpdateProtectionDecision> ShowUpdateProtectionAsync(SaveSlot slot, string build)
+    private async Task<UpdateProtectionDecision> ShowUpdateProtectionAsync(SaveSlot slot, string build, string? previousVersion)
     {
         var body = new StackPanel { Spacing = 10 };
+        var buildLabel = build.StartsWith("steam:", StringComparison.Ordinal)
+            ? "Steam Build " + build.Split('|')[0][6..]
+            : "本地安装";
+        var fingerprint = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(build)))[..12];
         body.Children.Add(new TextBlock { Text = $"存档 {slot.Id} · {slot.Tag} 尚未在当前 Palworld Dedicated Server 版本下成功启动。", TextWrapping = TextWrapping.Wrap });
         body.Children.Add(new TextBlock { Text = "建议在首次启动前创建完整保护快照（包括维度帕鲁终端数据）。", Foreground = Brush("PalMutedTextBrush"), FontSize = 11, TextWrapping = TextWrapping.Wrap });
         body.Children.Add(new Border
         {
             Style = Style("GroupedSurfaceStyle"),
             Padding = new Thickness(12, 8, 12, 8),
-            Child = new TextBlock { Text = $"版本标识  {build}", FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis }
+            Child = new TextBlock { Text = $"上次运行  {previousVersion ?? "未记录"}\n当前安装  {buildLabel} · {fingerprint}", FontFamily = new FontFamily("Cascadia Mono, Consolas"), FontSize = 11, TextTrimming = TextTrimming.CharacterEllipsis }
         });
         var dialog = new ContentDialog
         {
             XamlRoot = RootGrid.XamlRoot,
-            Title = "检测到新的服务器版本",
+            Title = "首次启动或版本变更",
             Content = body,
             PrimaryButtonText = "创建快照并启动",
             SecondaryButtonText = "仅启动",

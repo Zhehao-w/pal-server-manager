@@ -19,6 +19,7 @@ public sealed class ServerProcessService(PalContext context, LoggingService log)
             Path.GetFullPath(context.ServerPaths.ShippingExe)
         };
 
+        Exception? unknown = null;
         var matched = new List<Process>();
         try
         {
@@ -29,16 +30,20 @@ public sealed class ServerProcessService(PalContext context, LoggingService log)
                     try
                     {
                         var path = process.MainModule?.FileName;
-                        if (path is not null && allowed.Contains(Path.GetFullPath(path))) matched.Add(process);
+                        if (path is null) throw new InvalidOperationException("无法读取进程路径。");
+                        if (allowed.Contains(Path.GetFullPath(path))) matched.Add(process);
                         else process.Dispose();
                     }
-                    catch
+                    catch (Exception error)
                     {
+                        unknown ??= error;
                         process.Dispose();
                     }
                 }
             }
 
+            if (unknown is not null)
+                throw new InvalidOperationException("无法确认 PalServer 进程状态，请检查运行权限。", unknown);
             var ids = matched.Select(p => p.Id).Distinct().Order().ToArray();
             var cpu = matched.Sum(p => TryRead(() => p.TotalProcessorTime.TotalSeconds));
             var memory = matched.Sum(p => TryRead(() => (double)p.WorkingSet64)) / (1024d * 1024d);
@@ -51,16 +56,30 @@ public sealed class ServerProcessService(PalContext context, LoggingService log)
         }
     }
 
-    public async Task StartAsync(CancellationToken cancellationToken = default)
+    public void RequireStopped()
     {
-        if (GetSnapshot().IsRunning) throw new InvalidOperationException("PalServer 已经在运行。 ");
+        if (GetSnapshot().IsRunning) throw new InvalidOperationException("PalServer 已经在运行。");
+    }
+
+    // Retain the original OS handle for this transaction only. A path or PID alone
+    // cannot prove that a running server belongs to this launch.
+    internal sealed class Launch : IDisposable
+    {
+        public Process? Root { get; set; }
+        public void Dispose() => Root?.Dispose();
+    }
+
+    internal async Task StartAsync(Launch launch, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        RequireStopped();
         var startInfo = new ProcessStartInfo(context.ServerPaths.ServerExe)
         {
             WorkingDirectory = context.ServerPaths.ServerRoot,
-            UseShellExecute = true,
+            UseShellExecute = false,
             WindowStyle = ProcessWindowStyle.Hidden
         };
-        Process.Start(startInfo)?.Dispose();
+        launch.Root = Process.Start(startInfo) ?? throw new InvalidOperationException("无法启动 PalServer。");
         await log.WriteAsync("Starting PalServer...", cancellationToken);
 
         var deadline = DateTimeOffset.UtcNow.AddSeconds(30);
@@ -71,6 +90,25 @@ public sealed class ServerProcessService(PalContext context, LoggingService log)
             await Task.Delay(TimeSpan.FromSeconds(2), cancellationToken);
         }
         throw new TimeoutException("PalServer 进程在 30 秒内没有出现。 ");
+    }
+
+    internal async Task StopLaunchAsync(Launch? launch)
+    {
+        var root = GetRecoveryRoot(GetSnapshot(), launch);
+        if (root is null) return;
+        root.Kill(entireProcessTree: true);
+        await WaitForExitAsync(TimeSpan.FromSeconds(20));
+    }
+
+    internal static Process? GetRecoveryRoot(ServerProcessSnapshot snapshot, Launch? launch)
+    {
+        var root = launch?.Root;
+        if (root is null || root.HasExited)
+        {
+            if (!snapshot.IsRunning) return null;
+        }
+        else if (snapshot.ProcessIds.Contains(root.Id)) return root;
+        throw new InvalidOperationException("无法确认运行中的服务器属于本次启动，已停止自动恢复并保留事务。");
     }
 
     public async Task<bool> ForceStopAsync(CancellationToken cancellationToken = default)

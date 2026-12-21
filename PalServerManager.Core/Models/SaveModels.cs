@@ -7,7 +7,10 @@ public sealed record SaveSlotDisplay(
     string WorldUid,
     string Size,
     string Players,
-    string Updated);
+    string Updated)
+{
+    public string LastVersion { get; init; } = "版本未记录";
+}
 
 public enum BackupKind
 {

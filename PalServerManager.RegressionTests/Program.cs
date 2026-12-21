@@ -4,6 +4,9 @@ using HaoHaoTianTian.PalHR.Services;
 
 var tests = new (string Name, Func<Task> Run)[]
 {
+    ("recovery refuses unrelated server processes", RecoveryOwnershipAsync),
+    ("1.1 REST contracts, timeout and cancellation", RestContractsAsync),
+    ("launch cancellation and failure preserve WorldOption", LaunchOptionsAsync),
     ("atomic JSON create/replace/stale/concurrent", AtomicJsonAsync),
     ("duplicate registered world UID hard block", DuplicateUidAsync),
     ("identity audit detects parked/active/profile mismatch", IdentityMismatchAsync),
@@ -36,6 +39,12 @@ var tests = new (string Name, Func<Task> Run)[]
 };
 var selectedTests = args.Length == 0 ? tests : tests.Where(test => args.Any(filter =>
     test.Name.Contains(filter, StringComparison.OrdinalIgnoreCase))).ToArray();
+if (selectedTests.Length == 0)
+{
+    Console.Error.WriteLine("No regression tests matched the supplied filters.");
+    Environment.ExitCode = 1;
+    return;
+}
 var failures = new List<string>();
 foreach (var test in selectedTests)
 {
@@ -50,6 +59,70 @@ if (failures.Count > 0)
     return;
 }
 Console.WriteLine($"All {selectedTests.Length} reliability regression groups passed.");
+
+static async Task RecoveryOwnershipAsync()
+{
+    var stopped = new ServerProcessSnapshot(false, [], 0, 0, null);
+    var unrelated = new ServerProcessSnapshot(true, [int.MaxValue], 0, 0, null);
+    True(ServerProcessService.GetRecoveryRoot(stopped, null) is null, "unexpected recovery target");
+    await ThrowsAsync<InvalidOperationException>(() => Task.FromResult(ServerProcessService.GetRecoveryRoot(unrelated, null)));
+    // Only exercise target selection. Never invoke a process termination API.
+    using var launch = new ServerProcessService.Launch { Root = System.Diagnostics.Process.GetCurrentProcess() };
+    await ThrowsAsync<InvalidOperationException>(() => Task.FromResult(ServerProcessService.GetRecoveryRoot(unrelated, launch)));
+    var matching = unrelated with { ProcessIds = [launch.Root.Id] };
+    True(ReferenceEquals(launch.Root, ServerProcessService.GetRecoveryRoot(matching, launch)), "original handle lost");
+}
+
+static Task RestContractsAsync() => InTempAsync(async root =>
+{
+    var paths = CreateEnvironment(root).Context;
+    Directory.CreateDirectory(paths.ServerPaths.ConfigRoot);
+    await File.WriteAllTextAsync(paths.ServerPaths.SettingsPath, """OptionSettings=(RESTAPIEnabled=True,AdminPassword="fake",RESTAPIPort=8212)""");
+    var handler = new SyntheticRest();
+    using var http = new HttpClient(handler);
+    var rest = new PalRestApiService(paths, http);
+    foreach (var invalid in new[] { "{}", """{"players":null}""", """{"players":{}}""", "[]" })
+    {
+        handler.Payload = invalid;
+        await ThrowsAsync<InvalidDataException>(() => rest.GetPlayersAsync());
+    }
+    handler.Payload = """{"players":[]}""";
+    Equal(0, (await rest.GetPlayersAsync()).Count);
+    handler.Payload = """{"players":[{"name":"test","building_count":119,"level":1}]}""";
+    Equal("test", (await rest.GetPlayersAsync()).Single().Name);
+    handler.Payload = null;
+    await ThrowsAsync<TimeoutException>(() => rest.GetInfoAsync());
+    handler.Payload = """{"version":"v1.1.0","servername":"test","worldguid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}""";
+    Equal("v1.1.0", (await rest.GetInfoAsync()).Version);
+    await ThrowsAsync<OperationCanceledException>(() => rest.GetInfoAsync(new CancellationToken(true)));
+});
+
+static Task LaunchOptionsAsync() => InTempAsync(async root =>
+{
+    var fixture = await CreateRestoreFixtureAsync(root);
+    var env = fixture.Env;
+    var context = env.Context;
+    Directory.CreateDirectory(context.ServerPaths.ConfigRoot);
+    await File.WriteAllTextAsync(context.ServerPaths.UserSettingsPath, $"DedicatedServerName={fixture.Registry.Slots[0].WorldGuid}");
+    // Bad runtime INI forces a failure after the rename, before process launch.
+    await File.WriteAllTextAsync(context.ServerPaths.SettingsPath, "invalid");
+    var option = Path.Combine(fixture.World, "WorldOption.sav");
+    await File.WriteAllTextAsync(option, "original");
+    using var http = new HttpClient(new SyntheticRest());
+    var manager = new ServerManagerService(context, env.Processes, new PalRestApiService(context, http),
+        env.Slots, env.WorldSettings, new KeepAwakeService(context, env.Processes, env.Log),
+        FaultyBackup(fixture, null), new WorldIdentityAuditService(context, env.Slots, env.WorldSettings),
+        new WorldOptionService(env.Slots, env.Log), new PalServerBuildService(context, env.Files),
+        new OperationJournalService(context, env.Files), env.Files, new RejectPower(), env.Log);
+    manager.ResolveWorldOptionAsync = _ => Task.FromResult(WorldOptionDecision.BackupAndDisable);
+    manager.ResolveUpdateProtectionAsync = (_, _, _) => Task.FromResult(UpdateProtectionDecision.Cancel);
+    await ThrowsAsync<OperationCanceledException>(() => manager.StartActiveAsync());
+    Equal("original", await File.ReadAllTextAsync(option));
+    manager.ResolveUpdateProtectionAsync = (_, _, _) => Task.FromResult(UpdateProtectionDecision.StartOnly);
+    await ThrowsAsync<InvalidOperationException>(() => manager.StartActiveAsync());
+    Equal("original", await File.ReadAllTextAsync(option));
+    True(!File.Exists(context.StatePaths.PendingOperationPath), "clean rollback left journal");
+});
 
 static async Task AtomicJsonAsync()
 {
@@ -179,7 +252,10 @@ static async Task DpsRollbackAsync()
         var displays = await env.Slots.GetDisplaysAsync(registry); Equal("1", displays[0].Players);
         var entry = (await backupService.ListAsync(registry)).Single(item => item.Kind == BackupKind.Native);
         Equal(1, entry.PlayerCount);
+        var builds = new PalServerBuildService(env.Context, env.Files);
+        await builds.MarkSuccessfulAsync(registry.Slots[0], "current");
         await backupService.RestoreAsync(registry, entry);
+        True(await builds.NeedsProtectionAsync(uid, "current"), "restore retained build acceptance");
         var restoredDps = await File.ReadAllBytesAsync(Path.Combine(world, "Players", "P1_dps.sav"));
         True(expectedDps.SequenceEqual(restoredDps), "DPS bytes changed during rollback");
     });
@@ -208,7 +284,14 @@ static async Task BuildStateAsync()
         var a = new SaveSlot { Id = 0, WorldGuid = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" };
         var b = new SaveSlot { Id = 1, WorldGuid = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB" };
         True(await service.NeedsProtectionAsync(a.WorldGuid, build), "new world should need protection");
-        await service.MarkSuccessfulAsync(a, build);
+        await service.MarkSuccessfulAsync(a, build, gameVersion: "v1.1.0");
+        Equal("v1.1.0", (await service.LoadAsync()).Worlds[a.WorldGuid].GameVersion!);
+        var shipping = env.Context.ServerPaths.ShippingExe;
+        Directory.CreateDirectory(Path.GetDirectoryName(shipping)!);
+        await File.WriteAllBytesAsync(shipping, [1]);
+        var initial = await service.GetCurrentBuildAsync();
+        await File.WriteAllBytesAsync(shipping, [2]);
+        True(initial != await service.GetCurrentBuildAsync(), "Shipping change missed");
         True(!await service.NeedsProtectionAsync(a.WorldGuid, build), "accepted world repeated prompt");
         True(await service.NeedsProtectionAsync(b.WorldGuid, build), "one world incorrectly acknowledged another world");
         True(await service.NeedsProtectionAsync(a.WorldGuid, build + "-new"), "new build was incorrectly accepted");
@@ -228,7 +311,11 @@ static async Task SnapshotManifestAsync()
         Directory.CreateDirectory(Path.GetDirectoryName(env.Context.ServerPaths.UserSettingsPath)!); await File.WriteAllTextAsync(env.Context.ServerPaths.UserSettingsPath, $"DedicatedServerName={uid}");
         await env.Files.WriteJsonAsync(env.Context.StatePaths.RegistryPath, registry); await WriteProfileAsync(env, slot, uid);
         var backupService = new BackupService(env.Context, env.Processes, env.Slots, env.WorldSettings, env.Files, env.Log);
+        var option = Path.Combine(world, "WorldOption.sav");
+        await File.WriteAllTextAsync(option, "archived");
         var snapshot = await backupService.CreatePreUpdateSnapshotAsync(registry, 0, "steam:101");
+        Equal("archived", await File.ReadAllTextAsync(Path.Combine(snapshot.Path, "WorldOption.sav")));
+        await File.WriteAllTextAsync(option, "live override");
         True(snapshot.HasManagerManifest && File.Exists(Path.Combine(snapshot.Path, "manager-manifest.json")), "manifest missing");
         var snapshotDps = await File.ReadAllBytesAsync(Path.Combine(snapshot.Path, "Players", "P1_dps.sav"));
         True(dps.SequenceEqual(snapshotDps), "pre-update DPS bytes changed");
@@ -238,6 +325,9 @@ static async Task SnapshotManifestAsync()
         await backupService.RestoreAsync(registry, snapshot with { RestoreWorldSettings = true });
         var restored = await env.WorldSettings.LoadProfileAsync(0, uid);
         Equal("1", restored.Values["DayTimeSpeedRate"]);
+        Equal("live override", await File.ReadAllTextAsync(option));
+        await File.WriteAllTextAsync(Path.Combine(snapshot.Path, "WorldOption.sav"), "corrupt");
+        await ThrowsAsync<InvalidOperationException>(() => backupService.RestoreAsync(registry, snapshot));
     });
 }
 
@@ -1185,3 +1275,19 @@ static void True(bool value, string message) { if (!value) throw new Exception(m
 sealed record TestEnvironment(PalContext Context, SafeFileService Files, LoggingService Log, ServerProcessService Processes, SaveSlotService Slots, WorldSettingsService WorldSettings);
 sealed record RestoreFixture(TestEnvironment Env, SaveSlotRegistry Registry, string World, BackupEntry Native);
 sealed record DeleteFixture(TestEnvironment Env, string ActiveUid, string ParkedUid, string ParkedPath);
+
+sealed class SyntheticRest : HttpMessageHandler
+{
+    public string? Payload { get; set; }
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (Payload is null) throw new TaskCanceledException("synthetic request timeout");
+        return Task.FromResult(new HttpResponseMessage { Content = new StringContent(Payload) });
+    }
+}
+
+sealed class RejectPower : IPowerService
+{
+    public void ScheduleShutdown() => throw new Exception("unexpected shutdown");
+}

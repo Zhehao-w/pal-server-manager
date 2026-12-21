@@ -45,7 +45,9 @@ public sealed partial class PalRestApiService(PalContext context, HttpClient htt
     public async Task<IReadOnlyList<RestPlayer>> GetPlayersAsync(CancellationToken cancellationToken = default)
     {
         using var document = await SendAsync(HttpMethod.Get, "players", null, TimeSpan.FromSeconds(4), cancellationToken);
-        if (!TryGet(document.RootElement, out var players, "players") || players.ValueKind != JsonValueKind.Array) return [];
+        if (document.RootElement.ValueKind != JsonValueKind.Object ||
+            !TryGet(document.RootElement, out var players, "players") || players.ValueKind != JsonValueKind.Array)
+            throw new InvalidDataException("REST players 缺少有效的玩家列表，无法确认在线人数。");
         var result = new List<RestPlayer>();
         foreach (var player in players.EnumerateArray())
         {
@@ -89,9 +91,17 @@ public sealed partial class PalRestApiService(PalContext context, HttpClient htt
 
         using var timeoutSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeoutSource.CancelAfter(timeout);
-        using var response = await httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeoutSource.Token);
-        response.EnsureSuccessStatusCode();
-        var payload = await response.Content.ReadAsByteArrayAsync(timeoutSource.Token);
+        byte[] payload;
+        try
+        {
+            using var response = await httpClient.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeoutSource.Token);
+            response.EnsureSuccessStatusCode();
+            payload = await response.Content.ReadAsByteArrayAsync(timeoutSource.Token);
+        }
+        catch (OperationCanceledException error) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new TimeoutException($"REST {endpoint} 请求超时。", error);
+        }
         var isEmpty = payload.Length == 0 || payload.All(static value => value is 0x20 or 0x09 or 0x0D or 0x0A);
         if (isEmpty)
         {
