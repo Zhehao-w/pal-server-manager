@@ -692,6 +692,7 @@ internal static partial class RegressionCases
             CreateWorld(Path.Combine(context.ServerPaths.ActivePath, uid));
             Directory.CreateDirectory(context.ServerPaths.ConfigRoot);
             await File.WriteAllTextAsync(context.ServerPaths.SettingsPath, RenderProfileIni(SyntheticProfileValues()));
+            await File.WriteAllTextAsync(context.ServerPaths.UserSettingsPath, $"DedicatedServerName={uid}");
 
             Directory.CreateDirectory(context.StatePaths.StateRoot);
             var files = new SafeFileService();

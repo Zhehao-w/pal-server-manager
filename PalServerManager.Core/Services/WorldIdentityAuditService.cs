@@ -8,7 +8,14 @@ public sealed partial class WorldIdentityAuditService(
     SaveSlotService slots,
     WorldSettingsService worldSettings)
 {
-    public async Task<WorldIdentityAuditResult> AuditAsync(SaveSlotRegistry registry, bool requireRuntimeIdentity = true, bool checkInterruptedOperation = true, CancellationToken cancellationToken = default)
+    public Task<WorldIdentityAuditResult> AuditAsync(SaveSlotRegistry registry, bool requireRuntimeIdentity = true, bool checkInterruptedOperation = true, CancellationToken cancellationToken = default) =>
+        AuditCoreAsync(registry, requireRuntimeIdentity, checkInterruptedOperation, false, cancellationToken);
+
+    internal async Task AuditRelocationAsync(SaveSlotRegistry registry, CancellationToken ct) =>
+        (await AuditCoreAsync(registry, true, true, true, ct)).ThrowIfBlocked();
+
+    private async Task<WorldIdentityAuditResult> AuditCoreAsync(SaveSlotRegistry registry, bool requireRuntimeIdentity,
+        bool checkInterruptedOperation, bool previewUpgrade, CancellationToken cancellationToken)
     {
         var result = new WorldIdentityAuditResult();
         var duplicateIds = registry.Slots.GroupBy(slot => slot.Id).Where(group => group.Count() > 1);
@@ -48,7 +55,7 @@ public sealed partial class WorldIdentityAuditService(
                 result.Issues.Add(new("AmbiguousWorldDirectory", $"存档 {slot.Id} · {slot.Tag} 应只包含一个世界 UID 目录，实际为 {actualWorlds.Length} 个。"));
             try
             {
-                var profile = await worldSettings.LoadProfileAsync(slot.Id, slot.WorldGuid!, cancellationToken);
+                var profile = await worldSettings.ReadProfileAsync(slot.Id, slot.WorldGuid!, previewUpgrade, cancellationToken);
                 WorldSettingsValueValidator.ValidateProfile(profile.Values);
             }
             catch (Exception exception) { result.Issues.Add(new("ProfileIdentity", exception.Message)); }

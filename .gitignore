@@ -30,6 +30,10 @@
 *.key
 
 # Real Palworld and Manager runtime data must never enter public history.
+**/Data/
+**/.data-migration-*/
+**/.portable-migration.json
+**/.data-location.json
 **/SaveGames/
 **/Servers/
 **/SaveBackups/

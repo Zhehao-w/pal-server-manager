@@ -320,7 +320,10 @@ public sealed class WorldSettingsService(PalContext context, LoggingService log,
     public Task RestoreRuntimeIniAsync(byte[] content, CancellationToken cancellationToken = default) =>
         WriteBytesAtomicAsync(context.ServerPaths.SettingsPath, content, cancellationToken);
 
-    public async Task<WorldSettingsProfile> LoadProfileAsync(int slotId, string expectedWorldGuid, CancellationToken cancellationToken = default)
+    public Task<WorldSettingsProfile> LoadProfileAsync(int slotId, string expectedWorldGuid, CancellationToken cancellationToken = default) =>
+        ReadProfileAsync(slotId, expectedWorldGuid, false, cancellationToken);
+
+    internal async Task<WorldSettingsProfile> ReadProfileAsync(int slotId, string expectedWorldGuid, bool previewUpgrade, CancellationToken cancellationToken)
     {
         var path = GetProfilePath(slotId);
         if (!File.Exists(path)) throw new InvalidOperationException($"存档 {slotId} 缺少世界设置 profile；为防止套用其他存档设置，已取消启动。 ");
@@ -329,10 +332,15 @@ public sealed class WorldSettingsService(PalContext context, LoggingService log,
             await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, true);
             var profile = await JsonSerializer.DeserializeAsync<WorldSettingsProfile>(stream, JsonOptions, cancellationToken)
                 ?? throw new InvalidOperationException("profile 内容为空。 ");
-            if (profile.SchemaVersion != CurrentProfileSchema || profile.SlotId != slotId ||
+            if (profile.SchemaVersion is < 1 or > CurrentProfileSchema || profile.SlotId != slotId ||
                 !string.Equals(profile.WorldGuid, expectedWorldGuid, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("profile 的存档编号或世界 UID 不匹配。 ");
             if (profile.Values is null) throw new InvalidOperationException("profile 缺少 Values。 ");
+            if (profile.SchemaVersion != CurrentProfileSchema)
+            {
+                if (!previewUpgrade) throw new InvalidOperationException("世界设置尚未升级。");
+                await FillUpgradeValuesAsync(profile, cancellationToken);
+            }
             profile.Values = FilterValues(profile.Values, ProfileDefinitions);
             if (profile.Values.Count != ProfileDefinitions.Count)
                 throw new InvalidOperationException("profile 缺少受管理的世界设置。 ");
@@ -422,6 +430,22 @@ public sealed class WorldSettingsService(PalContext context, LoggingService log,
         };
     }
 
+    private async Task<Dictionary<string, string>> FillUpgradeValuesAsync(WorldSettingsProfile profile,
+        CancellationToken cancellationToken, Dictionary<string, string>? currentUpgradeValues = null)
+    {
+        var keysToAdd = ProfileKeysAddedAfter(profile.SchemaVersion);
+        currentUpgradeValues ??= await ReadValuesAsync(
+            context.ServerPaths.SettingsPath,
+            ProfileDefinitions.Where(item => GuildLifecycleKeys.Contains(item.Key, StringComparer.OrdinalIgnoreCase) ||
+                                             ProfileSchema3Keys.Contains(item.Key, StringComparer.OrdinalIgnoreCase)).ToArray(),
+            cancellationToken);
+        foreach (var key in keysToAdd)
+        {
+            if (!profile.Values.ContainsKey(key)) profile.Values[key] = currentUpgradeValues[key];
+        }
+        return currentUpgradeValues;
+    }
+
     private async Task UpgradeExistingProfilesAsync(SaveSlotRegistry registry, CancellationToken cancellationToken)
     {
         Dictionary<string, string>? currentUpgradeValues = null;
@@ -449,16 +473,7 @@ public sealed class WorldSettingsService(PalContext context, LoggingService log,
                 continue;
             }
             var previousSchema = profile.SchemaVersion;
-            var keysToAdd = ProfileKeysAddedAfter(previousSchema);
-            currentUpgradeValues ??= await ReadValuesAsync(
-                context.ServerPaths.SettingsPath,
-                ProfileDefinitions.Where(item => GuildLifecycleKeys.Contains(item.Key, StringComparer.OrdinalIgnoreCase) ||
-                                                 ProfileSchema3Keys.Contains(item.Key, StringComparer.OrdinalIgnoreCase)).ToArray(),
-                cancellationToken);
-            foreach (var key in keysToAdd)
-            {
-                if (!profile.Values.ContainsKey(key)) profile.Values[key] = currentUpgradeValues[key];
-            }
+            currentUpgradeValues = await FillUpgradeValuesAsync(profile, cancellationToken, currentUpgradeValues);
             profile.SchemaVersion = CurrentProfileSchema;
             profile.UpdatedAtUtc = DateTimeOffset.UtcNow;
             await WriteProfileAtomicAsync(path, profile, cancellationToken, overwrite: true);

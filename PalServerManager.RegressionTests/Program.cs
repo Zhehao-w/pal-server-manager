@@ -30,6 +30,8 @@ var tests = new (string Name, Func<Task> Run)[]
     ("restore faults recover world or retain journal", RestoreFailureAsync),
     ("logical cross-volume restore uses only same-volume renames", LogicalCrossVolumeAsync),
     ("server registry and broken-path relocation", RegistryFlowAsync),
+    ("active relocation preserves ID and rejects unsafe target", ActiveRelocationAsync),
+    ("portable data migration, root selection and verified cleanup", PortableStateMigrationAsync),
     ("existing PalServer worlds attach without modifying saves", ExistingWorldAttachAsync),
     ("incomplete active world and invalid Manager state fail closed", AttachSafetyAsync),
     ("new world waits for its first disk save and rejects wrong UID", NewWorldSaveWaitAsync),
