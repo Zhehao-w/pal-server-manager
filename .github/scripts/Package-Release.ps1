@@ -9,9 +9,8 @@ if ($Tag -notmatch '^v\d+\.\d+\.\d+(?:-[0-9A-Za-z][0-9A-Za-z.-]*)?$') {
     throw "Unsupported release tag: $Tag"
 }
 $publish = (Resolve-Path -LiteralPath $PublishDir).Path
-if (-not (Test-Path -LiteralPath (Join-Path $publish 'PalServerManager.WinUI.exe') -PathType Leaf) -or
-    -not (Test-Path -LiteralPath (Join-Path $publish 'Helpers/PalServer-KeepAwake.exe') -PathType Leaf)) {
-    throw 'Publish output is missing the Manager or KeepAwake executable.'
+if (-not (Test-Path -LiteralPath (Join-Path $publish 'PalServerManager.WinUI.exe') -PathType Leaf)) {
+    throw 'Publish output is missing the Manager executable.'
 }
 $repoRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
 $notices = [ordered]@{
@@ -64,7 +63,6 @@ $check = [System.IO.Compression.ZipFile]::OpenRead($zipPath)
 try {
     $names = @($check.Entries | ForEach-Object FullName)
     if ($names -notcontains 'PalServerManager.WinUI.exe' -or
-        $names -notcontains 'Helpers/PalServer-KeepAwake.exe' -or
         $names -notcontains 'LICENSE' -or
         $names -notcontains 'ASSETS.md' -or
         @($names | Where-Object { $_ -match '\.pdb$' }).Count -ne 0) {

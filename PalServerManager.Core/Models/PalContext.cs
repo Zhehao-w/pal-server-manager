@@ -1,12 +1,11 @@
 namespace HaoHaoTianTian.PalHR.Models;
 
 // Installation, Palworld data and Manager state are intentionally independent.
-public sealed record AppPaths(string InstallRoot, string LocalStateRoot, string? KeepAwakeOverride = null)
+public sealed record AppPaths(string InstallRoot, string LocalStateRoot)
 {
     public string AppLogRoot => Path.Combine(LocalStateRoot, "Logs");
     public string ServerRegistryPath => Path.Combine(LocalStateRoot, "Servers.json");
     public string ServersStateRoot => Path.Combine(LocalStateRoot, "Servers");
-    public string KeepAwakeExecutable => KeepAwakeOverride ?? Path.Combine(InstallRoot, "Helpers", "PalServer-KeepAwake.exe");
 
     public static AppPaths ForCurrentInstall() => ForExplicitRoots(
         AppContext.BaseDirectory,

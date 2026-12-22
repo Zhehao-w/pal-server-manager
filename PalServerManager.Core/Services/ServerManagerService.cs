@@ -63,7 +63,11 @@ public sealed class ServerManagerService(
         power.ScheduleShutdown();
     }, ct);
 
-    public Task ForceStopAsync(CancellationToken ct = default) => RunExclusiveAsync("不保存强制关服", token => processes.ForceStopAsync(token), ct);
+    public Task ForceStopAsync(CancellationToken ct = default) => RunExclusiveAsync("不保存强制关服", async token =>
+    {
+        await processes.ForceStopAsync(token);
+        keepAwake.SetRunning(false);
+    }, ct);
     public Task RestartAsync(CancellationToken ct = default) => RunExclusiveAsync("保存并重启", async token =>
     {
         RequireNoPendingDownload();
@@ -161,7 +165,7 @@ public sealed class ServerManagerService(
 
     private async Task TryKeepAwakeAsync(CancellationToken ct)
     {
-        try { await keepAwake.EnsureRunningAsync(ct); }
+        try { keepAwake.SetRunning(true); }
         catch (Exception error) when (!ct.IsCancellationRequested)
         {
             await log.WriteAsync($"Keep-awake unavailable: {error.Message}", ct);
@@ -242,7 +246,6 @@ public sealed class ServerManagerService(
             await processes.StartAsync(launch, ct);
             await TryKeepAwakeAsync(ct);
             var info = await rest.WaitForReadyAsync(processes, TimeSpan.FromSeconds(firstLaunch ? 240 : 90), ct);
-            await TryKeepAwakeAsync(ct);
             if (!string.Equals(info.WorldGuid, target.WorldGuid, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException($"启动后的世界 UID 不匹配。预期 {target.WorldGuid}，实际 {info.WorldGuid}。");
             await journal.WriteAsync(op, "WorldVerified", ct);
@@ -258,6 +261,7 @@ public sealed class ServerManagerService(
             try
             {
                 await processes.StopLaunchAsync(launch);
+                keepAwake.SetRunning(false);
                 if (switched) await slots.SwitchAsync(await slots.LoadAsync(), current.Id);
                 foreach (var conflict in renamed)
                     File.Move(op.DisabledOptions[conflict.FilePath], conflict.FilePath);
@@ -281,6 +285,7 @@ public sealed class ServerManagerService(
         await rest.RequireWorldAsync(uid, ct);
         await rest.ShutdownAsync(10, message, ct);
         await processes.WaitForExitAsync(TimeSpan.FromMinutes(3), ct);
+        keepAwake.SetRunning(false);
         return true;
     }
 
@@ -324,7 +329,6 @@ public sealed class ServerManagerService(
             await slots.ClearWorldGuidForGenerationAsync(ct);
             await processes.StartAsync(launch, ct); await TryKeepAwakeAsync(ct);
             var info = await rest.WaitForReadyAsync(processes, TimeSpan.FromSeconds(120), ct);
-            await TryKeepAwakeAsync(ct);
             if (!Guid.TryParseExact(info.WorldGuid, "N", out var generatedGuid))
                 throw new InvalidOperationException("PalServer 返回的新世界 UID 无效，已拒绝注册新存档。");
             var expectedUid = generatedGuid.ToString("N").ToUpperInvariant();
@@ -369,7 +373,7 @@ public sealed class ServerManagerService(
         bool createdProfile,
         ServerProcessService.Launch? launch = null)
     {
-        try { await processes.StopLaunchAsync(launch); }
+        try { await processes.StopLaunchAsync(launch); keepAwake.SetRunning(false); }
         catch (Exception error) { recovery.Add(error); return; }
 
         var temporaryAuthority = Directory.Exists(transactionOld);

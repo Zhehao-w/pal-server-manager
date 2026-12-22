@@ -102,11 +102,15 @@ public partial class MainViewModel
         ServerState = snapshot.IsRunning ? "运行中" : "已关闭";
         if (snapshot.IsRunning)
         {
-            try { await _keepAwake.EnsureRunningAsync(cancellationToken); }
+            try { _keepAwake.SetRunning(true); }
             catch (Exception error) when (error is not OperationCanceledException) { /* show unconfirmed below; do not abort REST polling */ }
             PowerState = _keepAwake.IsProtectionActive ? "允许息屏 · 阻止睡眠" : "防睡眠未确认 · 将重试";
         }
-        else PowerState = "";
+        else
+        {
+            _keepAwake.SetRunning(false);
+            PowerState = "";
+        }
         Memory = snapshot.IsRunning ? $"{snapshot.MemoryMb:N0} MB" : "-";
         if (_previousProcess is { } previous && _previousProcessAt is { } previousAt && snapshot.IsRunning)
         {

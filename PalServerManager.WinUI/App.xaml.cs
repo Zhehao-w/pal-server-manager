@@ -107,7 +107,7 @@ public partial class App : Application
             await identity.AuditOrThrowAsync(initialRegistry);
             var backups = new BackupService(context, processes, slots, worldSettings, safeFiles, logging);
             var roster = new PlayerRosterService(context, safeFiles);
-            var keepAwake = new KeepAwakeService(context, processes, logging);
+            var keepAwake = new KeepAwakeService();
             var worldOptions = new WorldOptionService(slots, logging);
             var builds = new PalServerBuildService(context, safeFiles);
             var journal = new OperationJournalService(context, safeFiles);

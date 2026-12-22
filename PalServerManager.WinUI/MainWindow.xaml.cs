@@ -89,10 +89,16 @@ public sealed partial class MainWindow : Window
             ViewModel.StatusMessage = "当前操作尚未完成，请等待完成后再关闭管理器。";
             return;
         }
-        if (!ViewModel.HasSchedule) return;
         args.Cancel = true;
-        if (!await ShowConfirmationAsync("取消预约并关闭管理器", "关闭管理器会取消当前预约，但不会关闭服务器。\n\n确定关闭吗？")) return;
-        ViewModel.CancelScheduleCommand.Execute(null);
+        try
+        {
+            if (!await ViewModel.ConfirmExitAsync()) return;
+        }
+        catch (Exception error)
+        {
+            ViewModel.ShowError($"未退出管理器：{error.Message}");
+            return;
+        }
         _allowClose = true;
         Close();
     }

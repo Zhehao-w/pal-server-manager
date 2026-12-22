@@ -336,6 +336,30 @@ public partial class MainViewModel : ObservableObject, IDisposable
         WorldUid = slot.WorldGuid;
     }
 
+    public async Task<bool> ConfirmExitAsync()
+    {
+        if (IsBusy) return false;
+        IsBusy = true;
+        try
+        {
+            bool? running;
+            try { running = (await _processes.GetSnapshotAsync(_lifetime.Token)).IsRunning; }
+            catch (InvalidOperationException) { running = null; }
+            if (running == false && !HasSchedule) return true;
+            var message = running switch
+            {
+                true => "服务器仍在运行。退出后服务器将继续运行，但防睡眠保护、监控和空服自动关服会停止。",
+                null => "无法确认服务器状态。退出不会关服，防睡眠保护、监控和空服自动关服会停止。",
+                false => "服务器已关闭。"
+            };
+            if (HasSchedule) message += "\n\n当前预约将被取消，重新打开管理器后不会恢复。";
+            if (ConfirmAsync is null || !await ConfirmAsync("退出管理器", message)) return false;
+            ClearSchedule();
+            return true;
+        }
+        finally { IsBusy = false; }
+    }
+
     private async Task<bool> Confirm(string title, string message)
     {
         if (IsBusy || ConfirmAsync is null) return false;
@@ -349,6 +373,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     public void Dispose()
     {
         _lifetime.Cancel();
+        _keepAwake.Dispose();
         _roster.Dispose();
         _lifetime.Dispose();
     }

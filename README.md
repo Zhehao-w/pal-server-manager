@@ -28,7 +28,7 @@ PalServerManager is an unofficial WinUI 3 desktop utility for people who run a l
 - Delete an inactive world only after validating it and creating a verified recovery snapshot.
 - Protect updates and other sensitive operations with integrity and recovery checks.
 - Monitor server health and players, and save, stop, restart, or schedule server actions.
-- Use KeepAwake to prevent the PC from sleeping while the server is running.
+- Prevent automatic system sleep while the Manager monitors a running server. The display can still turn off.
 - Keep local-only Manager registration and state separate from PalServer data.
 
 ## Download
@@ -39,7 +39,7 @@ Official release archives are framework-dependent Windows x64 builds produced by
 
 ### Upgrading from v2.8 or v2.9
 
-Close the Manager before replacing its application files. Keep your existing `Data\` folder and any separately installed tools. If you use AppData, leave it in place. Your Steam desktop server can keep running from its current location. To switch to Manager-controlled updates, [migrate to SteamCMD](#install-migrate-or-update-with-steamcmd) after saving and stopping the server.
+Close the Manager before replacing its application files. Keep your existing `Data\` folder and any separately installed tools. If you use AppData, leave it in place. Your Steam desktop server can keep running from its current location. If an older Manager started a separate KeepAwake helper, that helper can stay active until the server process exits. Restart the server once to switch fully to Manager-owned sleep protection. To switch to Manager-controlled updates, [migrate to SteamCMD](#install-migrate-or-update-with-steamcmd) after saving and stopping the server.
 
 ## Requirements
 
@@ -87,6 +87,7 @@ See Pocketpair’s [dedicated server settings](https://docs.palworldgame.com/set
 ## What's new in 3.0.0
 
 - **Dashboard** — After a manual stop the Manager stays open. Start the current world, switch worlds or update the server here. To restore the previous behavior, enable **管理设置 → 手动关服后退出管理器**. Force stop and deletion still require confirmation. Scheduled shutdown uses the power-off switch as it stands at execution time.
+- **Exit and reconnect** — Closing the window while PalServer is running asks for confirmation. Exiting leaves PalServer running and ends sleep protection, monitoring, idle shutdown and any scheduled shutdown. There is no tray process. Minimize the window to keep these features active. Reopening the Manager detects a running server at the registered path and resumes monitoring and sleep protection. Select the server first if you have multiple registrations. Cancelled schedules are not restored.
 - **Server tools** — In **管理设置**, choose **服务器诊断** for installation, disk space, world, REST and firewall checks. Use **启动参数** to change supported options for the next Manager launch. Set the game port, public port, public IP, community listing and thread options individually. Review the command preview or choose **恢复默认参数** to clear all overrides. Save to apply on the next launch. Review firewall rules after changing the game port.
 - **World settings** — Search by label, description or INI key, select a category, or enable **仅看修改**. The reset arrow loads a single world option from the installed game defaults. Save to apply your edits. If another program changes the files during editing, reopen the editor before saving.
 - **Backup space** — Open **管理设置 → 备份空间** to filter by world and snapshot type. **立即清理** applies the saved rules to the filtered list. **删除所选** removes an explicit selection. Both show a confirmation with the estimated space to reclaim. Deleted-world recovery copies require manual selection and may be the only copy left. Game backups are read-only.
@@ -130,7 +131,6 @@ dotnet restore .\pal-server-manager.slnx
 dotnet build .\pal-server-manager.slnx -c Release --no-restore
 dotnet run --project .\PalServerManager.RegressionTests\PalServerManager.RegressionTests.csproj -c Release --no-build
 dotnet publish .\PalServerManager.WinUI\PalServerManager.WinUI.csproj -c Release -r win-x64 --self-contained false -o .\artifacts\WinUI
-dotnet publish .\PalServer-KeepAwake.Native\PalServer-KeepAwake.Native.csproj -c Release -r win-x64 --self-contained false -o .\artifacts\WinUI\Helpers
 ```
 
 To run selected tests, append a name filter such as `-- "1.1 REST"` to the test command. A filter matching no tests exits with an error.

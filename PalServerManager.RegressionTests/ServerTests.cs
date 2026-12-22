@@ -5,6 +5,41 @@ using HaoHaoTianTian.PalHR.Services;
 
 internal static partial class RegressionCases
 {
+    internal static Task KeepAwakeLifetimeAsync()
+    {
+        var requests = new List<MemoryStream>();
+        var fail = true;
+        KeepAwakeService Create() => new(() =>
+        {
+            if (fail) throw new InvalidOperationException("simulated power API failure");
+            var request = new MemoryStream();
+            requests.Add(request);
+            return request;
+        });
+
+        using var manager = Create();
+        manager.SetRunning(false);
+        Throws<InvalidOperationException>(() => manager.SetRunning(true));
+        True(!manager.IsProtectionActive, "failed request reported active");
+        fail = false;
+        manager.SetRunning(true);
+        manager.SetRunning(true);
+        Equal(1, requests.Count);
+        True(manager.IsProtectionActive && requests[0].CanRead, "missing protection");
+        manager.SetRunning(false);
+        True(!manager.IsProtectionActive && !requests[0].CanRead, "stopped server kept request");
+        manager.SetRunning(true);
+        manager.Dispose();
+        manager.SetRunning(true);
+        Equal(2, requests.Count);
+        True(!requests[1].CanRead && !manager.IsProtectionActive, "late refresh revived disposed protection");
+        using var reopened = Create();
+        reopened.SetRunning(true);
+        Equal(3, requests.Count);
+        True(reopened.IsProtectionActive, "reattach did not acquire fresh request");
+        return Task.CompletedTask;
+    }
+
     internal static Task ShutdownTimingAsync()
     {
         var timer = new ShutdownScheduler();
@@ -403,7 +438,6 @@ internal static partial class RegressionCases
         var env = CreateEnvironment(root); var c = env.Context;
         True(c.AppPaths.InstallRoot != c.StatePaths.StateRoot && c.StatePaths.StateRoot != c.ServerPaths.ServerRoot, "path domains overlap");
         True(!c.StatePaths.StateRoot.StartsWith(c.ServerPaths.ServerRoot, StringComparison.OrdinalIgnoreCase), "state is inside PalServer");
-        True(c.AppPaths.KeepAwakeExecutable == Path.Combine(root, "App", "Helpers", "PalServer-KeepAwake.exe"), "helper is not install-relative");
         True(c.ServerPaths.BuiltInBackupRoot(Path.Combine(c.ServerPaths.ActivePath, "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"))
             .StartsWith(c.ServerPaths.SaveRoot, StringComparison.OrdinalIgnoreCase), "native backup escaped server root");
         var uid = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
