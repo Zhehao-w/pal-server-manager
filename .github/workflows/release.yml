@@ -1,27 +1,66 @@
 name: Release
 
 on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing release tag
+        required: true
+      ci_run:
+        description: Successful main CI run for the tagged commit
+        required: true
   push:
     tags:
       - 'v*'
 
 permissions:
   contents: write
+  actions: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ inputs.tag || github.ref_name }}
   cancel-in-progress: false
 
 jobs:
   release:
     runs-on: windows-latest
+    env:
+      RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
     steps:
       - uses: actions/checkout@v4
-      - name: Verify tag matches source versions
+      - name: Match recovery artifact to the release tag
+        if: github.event_name == 'workflow_dispatch'
         shell: pwsh
-        run: ./.github/scripts/Verify-ReleaseVersion.ps1 -Tag $env:GITHUB_REF_NAME
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_RUN: ${{ inputs.ci_run }}
+        run: |
+          $tag = $env:RELEASE_TAG
+          if ($tag -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' -or $env:CI_RUN -notmatch '^[0-9]+$') { throw 'Invalid tag or run ID' }
+          $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:CI_RUN" | ConvertFrom-Json
+          if ($run.path -ne '.github/workflows/ci.yml' -or $run.event -ne 'push' -or $run.head_branch -ne 'main' -or $run.conclusion -ne 'success') {
+            throw 'Expected a successful main CI run'
+          }
+          Copy-Item .github/scripts/Verify-ReleaseVersion.ps1 "$env:RUNNER_TEMP/Verify-ReleaseVersion.ps1"
+          git fetch --depth=1 origin "refs/tags/$tag"
+          if ($LASTEXITCODE -or (git rev-parse 'FETCH_HEAD^{commit}') -ne $run.head_sha) { throw 'CI commit does not match tag' }
+          git checkout --detach $run.head_sha
+          if ($LASTEXITCODE) { throw 'Could not check out tagged source' }
+          & "$env:RUNNER_TEMP/Verify-ReleaseVersion.ps1" -Tag $tag
+      - uses: actions/download-artifact@v4
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.ci_run }}
+          name: PalServerManager-win-x64
+          path: artifacts/WinUI
+      - name: Verify tag matches source versions
+        if: github.event_name == 'push'
+        shell: pwsh
+        run: ./.github/scripts/Verify-ReleaseVersion.ps1 -Tag $env:RELEASE_TAG
 
       - uses: ./.github/actions/build
+        if: github.event_name == 'push'
       - name: Generate SHA-256
         shell: pwsh
         run: |
@@ -31,7 +70,7 @@ jobs:
       - name: Retain release assets as workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: PalServerManager-${{ github.ref_name }}-win-x64
+          name: PalServerManager-${{ env.RELEASE_TAG }}-win-x64
           path: |
             artifacts/WinUI/PalServerManager.exe
             artifacts/WinUI/SHA256SUMS.txt
@@ -43,7 +82,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $tag = $env:GITHUB_REF_NAME
+          $tag = $env:RELEASE_TAG
           $response = gh api "repos/$env:GITHUB_REPOSITORY/releases/tags/$tag" 2>&1 | Out-String
           if ($LASTEXITCODE -eq 0) { throw "Release $tag already exists; refusing to overwrite it." }
           if ($response -notmatch '\(HTTP 404\)') { throw "Could not verify release absence: $response" }
