@@ -21,7 +21,8 @@ foreach ($mode in 'Cold', 'Warm') {
     if ($process.ExitCode -ne 0) { throw "$mode startup failed with exit code $($process.ExitCode)" }
     Write-Host "$mode WinUI startup check: $($timer.ElapsedMilliseconds) ms"
 }
-$assets = Get-ChildItem -LiteralPath $env:DOTNET_BUNDLE_EXTRACT_BASE_DIR -File -Recurse
-foreach ($required in 'coreclr.dll', 'Microsoft.UI.Xaml.dll', 'ManagerIconCircular.png') {
+$assets = Get-ChildItem -LiteralPath $env:DOTNET_BUNDLE_EXTRACT_BASE_DIR -File -Recurse -Force
+# The self-contained single-file host can link CoreCLR directly. Check the bundled framework assembly.
+foreach ($required in 'System.Private.CoreLib.dll', 'Microsoft.UI.Xaml.dll', 'ManagerIconCircular.png') {
     if ($assets.Name -notcontains $required) { throw "Missing bundled dependency: $required" }
 }
