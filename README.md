@@ -37,6 +37,10 @@ Download the current `PalServerManager-vX.Y.Z-win-x64.zip` from the **[latest Gi
 
 Official release archives are framework-dependent Windows x64 builds produced by GitHub Actions. They are not installers.
 
+### Upgrading from v2.8
+
+Close the Manager before replacing its application files. Keep your existing `Data\` folder and any separately installed tools. If you use AppData, leave it in place. Your Steam desktop server can keep running from its current location. To switch to Manager-controlled updates, [migrate to SteamCMD](#install-migrate-or-update-with-steamcmd) after saving and stopping the server.
+
 ## Requirements
 
 - Windows x64
@@ -66,6 +70,8 @@ Existing installations from the Steam desktop app continue to work. Update those
 - **Move** — Keep the server's `.pal-manager-*` files. Tools inside the Manager folder use relative paths. After moving, use **重新定位 SteamCMD…** to confirm the tool on the new machine or select a new directory.
 
 **After moving the server:** a Windows Firewall rule that names the old executable does not follow the new path. Use the migration result or **服务器更新…** to copy the program path and open firewall settings. Confirm any suggested path against the actual UDP listener after starting. If friends can no longer connect, open **Windows Defender Firewall with Advanced Security → Inbound Rules**, review the old rule, and create a custom inbound rule scoped to the new executable that actually listens (often `Pal\Binaries\Win64\PalServer-Win64-Shipping-Cmd.exe`), the existing game UDP port (default 8211), and the same network profiles and source restrictions as before. Do not open REST or RCON. The Manager makes no firewall or router changes. See [Microsoft firewall guidance](https://learn.microsoft.com/en-us/windows/security/operating-system-security/network-security/windows-firewall/create-an-inbound-port-rule) and the [Pocketpair server guide](https://docs.palworldgame.com/getting-started/deploy-dedicated-server/).
+
+**Before inviting players back**, start the migrated world and check the server name, world UID, player progress and game port. Save, restart and reconnect to confirm the same world loads. Keep the old server stopped during these checks. The two copies do not sync, so starting the old copy later can split player progress.
 
 ## Launch configuration and REST
 
