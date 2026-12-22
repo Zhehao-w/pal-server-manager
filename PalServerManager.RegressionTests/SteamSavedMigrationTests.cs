@@ -46,4 +46,35 @@ internal static partial class RegressionCases
         EqualFileSnapshots(before, SnapshotFiles(oldRoot));
         Equal("synthetic desktop manifest", await File.ReadAllTextAsync(Path.Combine(apps, "appmanifest_2394010.acf")));
     });
+    internal static Task SteamSameIdMigrationAsync() => InTempAsync(async root =>
+    {
+        var oldRoot = Path.Combine(root, "Steam", "steamapps", "common", "PalServer");
+        var newRoot = Path.Combine(root, "PalServers", "new");
+        FakeServer(oldRoot);
+        FakeServer(newRoot);
+        const string uid = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        var source = new ServerPaths(oldRoot);
+        await WriteSyntheticIniAsync(oldRoot);
+        await File.WriteAllTextAsync(source.UserSettingsPath, $"DedicatedServerName={uid}");
+        CreateWorld(Path.Combine(source.ActivePath, uid));
+        var app = AppPaths.ForExplicitRoots(Path.Combine(root, "Manager"), Path.Combine(root, "State"));
+        var files = new SafeFileService();
+        var registry = new ServerRegistryService(app, files);
+        var states = new ServerStateService(app, files);
+        var original = await new FirstRunServerSetupService(registry, states).RegisterAndAttachAsync(source.ServerExe, "Original");
+        var initialContext = PalContext.ForRegisteredServer(app, original);
+        var snapshots = initialContext.StatePaths.WorldBackupRoot(uid);
+        Directory.CreateDirectory(snapshots);
+        await File.WriteAllTextAsync(Path.Combine(snapshots, "retained"), "snapshot");
+        var sourceBefore = SnapshotFiles(oldRoot);
+        var relocated = await new SteamSavedMigrationService(app).MigrateRegisteredAsync(registry, original, newRoot);
+        Equal(original.Id, relocated.Id);
+        Equal(relocated, (await registry.LoadAsync()).Servers.Single());
+        Equal(ServerStateKind.Ready, (await states.AssessAsync(relocated)).Kind);
+        Equal("snapshot", await File.ReadAllTextAsync(Path.Combine(snapshots, "retained")));
+        var context = PalContext.ForRegisteredServer(app, relocated);
+        SteamSavedMigrationService.RequirePreviousStopped(context);
+        EqualFileSnapshots(SnapshotFiles(source.SavedRoot), SnapshotFiles(context.ServerPaths.SavedRoot));
+        EqualFileSnapshots(sourceBefore, SnapshotFiles(oldRoot));
+    });
 }

@@ -16,6 +16,10 @@ public sealed class SteamCmdProvider
     private static readonly HttpClient Download = new() { Timeout = TimeSpan.FromMinutes(2) };
     private static readonly SemaphoreSlim Operations = new(1, 1);
     private readonly SafeFileService _files = new();
+    private readonly Func<string, IEnumerable<string>, TimeSpan, CancellationToken, Task<string>> _run;
+    public SteamCmdProvider() : this(RunAsync) { }
+    internal SteamCmdProvider(Func<string, IEnumerable<string>, TimeSpan, CancellationToken, Task<string>> run) => _run = run;
+
     private static string Exe(string root) => Path.Combine(root, "steamcmd.exe");
     public static bool IsUpdatePending(string serverRoot) => File.Exists(Path.Combine(serverRoot, PendingName));
 
@@ -144,7 +148,7 @@ public sealed class SteamCmdProvider
             var args = new List<string> { "+force_install_dir", root, "+login", "anonymous", "+app_update", AppId };
             if (!existing || recovering) args.Add("validate");
             args.Add("+quit");
-            var output = await RunAsync(cmd, args, TimeSpan.FromMinutes(90), ct);
+            var output = await _run(cmd, args, TimeSpan.FromMinutes(90), ct);
             if (!Regex.IsMatch(output, @"(?im)^\s*(?:Success!\s+App\s+'2394010'\s+(?:fully installed|already up to date)\.?)"))
                 throw new InvalidOperationException("SteamCMD 未确认安装或更新成功。请重试；完成前请勿启动服务器。");
             var installation = InspectFiles(root);
@@ -169,7 +173,7 @@ public sealed class SteamCmdProvider
             string? available;
             try
             {
-                var output = await RunAsync(cmd, ["+login", "anonymous", "+app_info_update", "1", "+app_info_print", AppId, "+quit"],
+                var output = await _run(cmd, ["+login", "anonymous", "+app_info_update", "1", "+app_info_print", AppId, "+quit"],
                     TimeSpan.FromMinutes(2), ct);
                 available = ParsePublicBuild(output);
             }

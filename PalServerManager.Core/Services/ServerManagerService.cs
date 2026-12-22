@@ -139,6 +139,7 @@ public sealed class ServerManagerService(
     {
         if (SteamCmdProvider.IsUpdatePending(context.ServerPaths.ServerRoot))
             throw new InvalidOperationException("上次 SteamCMD 下载或更新尚未完成。请先通过「服务器更新」重试，再启动。");
+        SteamSavedMigrationService.RequirePreviousStopped(context);
     }
 
     public async Task<T> RunExclusiveAsync<T>(string description, Func<CancellationToken, Task<T>> operation, CancellationToken ct = default)

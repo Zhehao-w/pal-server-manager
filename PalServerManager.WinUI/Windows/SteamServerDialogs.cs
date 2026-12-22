@@ -55,6 +55,7 @@ internal static class SteamServerDialogs
             result.Severity = InfoBarSeverity.Informational;
             var toolsPath = cmd.Text.Trim();
             var serverPath = target.Text.Trim();
+            cmd.IsEnabled = target.IsEnabled = false;
             try
             {
                 toolsPath = ExplicitRoot(toolsPath);
@@ -81,9 +82,9 @@ internal static class SteamServerDialogs
                 if (source is not null)
                 {
                     result.Message = "正在复制并校验游戏存档和配置。请勿重新开启旧服务器。";
-                    await new SteamSavedMigrationService(app).CopySavedAsync(source, serverPath);
-                    if (registered)
-                        await registry.RelocateAsync(source.Id, installation.ServerExe);
+                    var migration = new SteamSavedMigrationService(app);
+                    if (registered) await migration.MigrateRegisteredAsync(registry, source, serverPath);
+                    else await migration.CopySavedAsync(source, serverPath);
                 }
                 if (source is null && recover is null)
                     await PrepareInitialConfigAsync(serverPath);
@@ -114,6 +115,7 @@ internal static class SteamServerDialogs
                 busy = false;
                 progress.Visibility = Visibility.Collapsed;
                 dialog.IsPrimaryButtonEnabled = installedRoot is null;
+                cmd.IsEnabled = target.IsEnabled = installedRoot is null && recover is null;
                 deferral.Complete();
             }
         };
@@ -145,6 +147,12 @@ internal static class SteamServerDialogs
         body.Children.Add(progress);
         body.Children.Add(feedback);
         body.Children.Add(DataLocationDialog.Line("更新会保存并正常停服，验证当前世界的保护快照后更新游戏文件。完成后保持关服，需你手动启动。"));
+        body.Children.Add(new Expander
+        {
+            Header = "迁移之后连不上？",
+            Content = DataLocationDialog.Line(FirewallGuide(serverRoot), selectable: true),
+            HorizontalAlignment = HorizontalAlignment.Stretch
+        });
         var dialog = Dialog(xaml, "服务器更新", body, "确认更新");
         var busy = false;
         string? available = null;

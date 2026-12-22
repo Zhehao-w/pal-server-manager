@@ -393,7 +393,7 @@ public sealed class ServerSetupWindow : Window
             _steamAction.Content = "恢复未完成的更新…";
             _steamState.Text = "下载完成之前不能开服。重新下载不会移除存档或启动服务器。";
         }
-        else if (path is not null && _steamCmd.GetSteamCmdRoot(path) is not null)
+        else if (path is not null && HasSteamCmdBinding(path))
         {
             _steamAction.IsEnabled = false;
             _steamAction.Content = "已安装";
@@ -415,6 +415,13 @@ public sealed class ServerSetupWindow : Window
             _steamAction.Content = "安装 PalServer…";
             _steamState.Text = "选择两个目录，匿名下载安装；不会自动启动服务器。";
         }
+    }
+
+    private bool HasSteamCmdBinding(string path)
+    {
+        try { return _steamCmd.GetSteamCmdRoot(path) is not null; }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
+        { return false; }
     }
 
     private async Task AssessPendingAsync()

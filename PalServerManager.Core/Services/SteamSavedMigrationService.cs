@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text.Json;
 using HaoHaoTianTian.PalHR.Models;
 
 namespace HaoHaoTianTian.PalHR.Services;
@@ -29,6 +30,40 @@ public static class SteamDesktopProvenance
 
 public sealed class SteamSavedMigrationService(AppPaths app)
 {
+    private const string PreviousSteamInstallFile = "PreviousSteamInstall.json";
+    private sealed record PreviousSteamInstall(string SourceRoot, string NewRoot);
+
+    public async Task<RegisteredServer> MigrateRegisteredAsync(ServerRegistryService registry, RegisteredServer source,
+        string targetServerRoot, CancellationToken cancellationToken = default)
+    {
+        var document = await registry.LoadAsync(cancellationToken);
+        if (!document.Servers.Contains(source))
+            throw new InvalidOperationException("源服务器的登记已变化，请重新选择。");
+        await CopySavedAsync(source, targetServerRoot, cancellationToken);
+        var state = ServerStatePaths.ForRegisteredServer(app, source);
+        // Commit before changing the registry. If relocation fails, this record is inert at the old path.
+        await new SafeFileService().WriteJsonAsync(Path.Combine(state.StateRoot, PreviousSteamInstallFile),
+            new PreviousSteamInstall(Path.GetFullPath(source.ServerRoot), Path.GetFullPath(targetServerRoot)),
+            cancellationToken: cancellationToken);
+        return await registry.RelocateAsync(source.Id, new ServerPaths(targetServerRoot).ServerExe, cancellationToken);
+    }
+
+    internal static void RequirePreviousStopped(PalContext context)
+    {
+        var marker = Path.Combine(context.StatePaths.StateRoot, PreviousSteamInstallFile);
+        if (!File.Exists(marker)) return;
+        if (new FileInfo(marker).Length > 32768)
+            throw new InvalidOperationException("旧 Steam 安装记录不完整。请核对管理器数据。");
+        var prior = JsonSerializer.Deserialize<PreviousSteamInstall>(File.ReadAllBytes(marker))
+            ?? throw new InvalidOperationException("旧 Steam 安装记录不完整。请核对管理器数据。");
+        if (!string.Equals(Path.TrimEndingDirectorySeparator(prior.NewRoot),
+            Path.TrimEndingDirectorySeparator(context.ServerPaths.ServerRoot), StringComparison.OrdinalIgnoreCase)) return;
+        if (!Path.IsPathFullyQualified(prior.SourceRoot))
+            throw new InvalidOperationException("旧 Steam 安装位置不完整。请核对管理器数据。");
+        if (ServerProcessService.GetSnapshot(new ServerPaths(prior.SourceRoot)).IsRunning)
+            throw new InvalidOperationException("旧 Steam 服务器仍在运行。请先保存并关闭旧副本，再启动迁移后的服务器。");
+    }
+
     // Copies only game-managed Saved data. Same-ID registry relocation is a separate
     // operation and requires an independent identity check against the copied world.
     public async Task CopySavedAsync(RegisteredServer source, string targetServerRoot, CancellationToken cancellationToken = default)
