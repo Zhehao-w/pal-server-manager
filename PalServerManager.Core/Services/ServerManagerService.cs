@@ -64,6 +64,7 @@ public sealed class ServerManagerService(
     public Task ForceStopAsync(CancellationToken ct = default) => RunExclusiveAsync("不保存强制关服", token => processes.ForceStopAsync(token), ct);
     public Task RestartAsync(CancellationToken ct = default) => RunExclusiveAsync("保存并重启", async token =>
     {
+        RequireNoPendingDownload();
         await ServerConfigurationService.RequireLaunchConfigurationAsync(context.ServerPaths, token);
         await identity.AuditOrThrowAsync(await slots.LoadAsync(token), cancellationToken: token);
         if (!await SaveAndStopCoreAsync(token, "Server restart in 10 seconds. The world will be saved first.")) throw new InvalidOperationException("服务器没有运行，已取消重启。");
@@ -91,7 +92,10 @@ public sealed class ServerManagerService(
         var registry = await CheckTargetAsync();
         var wasRunning = processes.GetSnapshot().IsRunning;
         if (restartAfterRestore || wasRunning)
+        {
+            RequireNoPendingDownload();
             await ServerConfigurationService.RequireLaunchConfigurationAsync(context.ServerPaths, token);
+        }
         if (wasRunning)
         {
             await Task.Run(() => backups.ValidateRestoreTargetAsync(registry, backup, token), token);
@@ -101,6 +105,46 @@ public sealed class ServerManagerService(
         await Task.Run(() => backups.RestoreAsync(registry, backup, token), token);
         if (restartAfterRestore || wasRunning) await StartActiveTransactionalAsync(token);
     }, ct);
+
+    public Task<SteamCmdInstallation> UpdateSteamServerAsync(string steamCmdRoot, string? expectedBuild, CancellationToken ct = default, IProgress<string>? progress = null)
+        => RunExclusiveAsync("更新 PalServer", async token =>
+        {
+            var path = context.ServerPaths.ServerRoot;
+            var provider = new SteamCmdProvider();
+            if (SteamDesktopProvenance.IsSteamLibraryInstall(path))
+                throw new InvalidOperationException("这个目录由 Steam 客户端更新，请先迁移到独立目录。");
+
+            progress?.Report("正在验证 SteamCMD 和当前世界…");
+            await provider.RequireApprovedToolAsync(path, steamCmdRoot, token);
+            var registry = await slots.LoadAsync(token);
+            await identity.AuditOrThrowAsync(registry, cancellationToken: token);
+            if (processes.GetSnapshot().IsRunning)
+            {
+                RequireNoPendingDownload();
+                var check = await CheckStartupConfigurationAsync(token);
+                if (!check.Running || !check.Passed)
+                    throw new InvalidOperationException("无法确认当前世界的 REST，未停服或更新。请检查配置，或先手动保存停服。");
+                progress?.Report("正在保存世界并等待正常停服…");
+                await SaveAndStopCoreAsync(token, "Server update: shutting down in 10 seconds.");
+                registry = await slots.LoadAsync(token);
+                await identity.AuditOrThrowAsync(registry, cancellationToken: token);
+            }
+            processes.RequireStopped();
+            progress?.Report("正在检查更新前的保护快照…");
+            if (!SteamCmdProvider.IsUpdatePending(path))
+                await backups.CreatePreUpdateSnapshotAsync(registry, registry.ActiveSlotId,
+                    await builds.GetCurrentBuildAsync(token), token);
+            // An interrupted update already had a verified snapshot before SteamCMD was invoked.
+            // Retrying repairs binaries; a successful update never starts the game automatically.
+            return await provider.InstallOrUpdatePalServerAsync(steamCmdRoot, path, token, expectedBuild, progress);
+        }, ct);
+
+    private void RequireNoPendingDownload()
+    {
+        if (SteamCmdProvider.IsUpdatePending(context.ServerPaths.ServerRoot))
+            throw new InvalidOperationException("上次 SteamCMD 下载或更新尚未完成。请先通过「服务器更新」重试，再启动。");
+        SteamSavedMigrationService.RequirePreviousStopped(context);
+    }
 
     public async Task<T> RunExclusiveAsync<T>(string description, Func<CancellationToken, Task<T>> operation, CancellationToken ct = default)
     {
@@ -126,6 +170,7 @@ public sealed class ServerManagerService(
 
     private async Task StartTransactionalAsync(int? slotId, CancellationToken ct)
     {
+        RequireNoPendingDownload();
         processes.RequireStopped();
         await ServerConfigurationService.RequireLaunchConfigurationAsync(context.ServerPaths, ct);
         var registry = await slots.LoadAsync(ct);
@@ -245,6 +290,7 @@ public sealed class ServerManagerService(
 
     private async Task CreateAndStartCoreAsync(string tag, NewWorldSettingsChoice choice, CancellationToken ct)
     {
+        RequireNoPendingDownload();
         var validatedTag = SaveSlotService.ValidateTag(tag);
         if (processes.GetSnapshot().IsRunning) throw new InvalidOperationException("创建新存档前必须关闭服务器。");
         await ServerConfigurationService.RequireLaunchConfigurationAsync(context.ServerPaths, ct);

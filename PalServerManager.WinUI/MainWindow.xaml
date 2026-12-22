@@ -32,6 +32,7 @@
           <Button.Flyout>
             <MenuFlyout>
               <MenuFlyoutItem Text="服务器设置…" Click="OpenServerSetup_Click" />
+              <MenuFlyoutItem Text="服务器更新…" Click="OpenSteamUpdate_Click" />
               <MenuFlyoutItem Text="数据位置…" Click="OpenDataLocation_Click" />
             </MenuFlyout>
           </Button.Flyout>
@@ -55,43 +56,51 @@
           <RowDefinition Height="Auto" />
         </Grid.RowDefinitions>
 
-        <Border Style="{StaticResource GroupedSurfaceStyle}" Padding="20,16">
-          <Grid ColumnSpacing="20">
-            <Grid.ColumnDefinitions>
-              <ColumnDefinition Width="1.4*" /><ColumnDefinition Width="*" />
-              <ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" />
-            </Grid.ColumnDefinitions>
-            <StackPanel Spacing="4">
-              <TextBlock Text="{x:Bind ViewModel.ServerState, Mode=OneWay}" FontSize="24" FontWeight="SemiBold" />
-              <TextBlock Text="{x:Bind ViewModel.ServerIdentity, Mode=OneWay}" TextTrimming="CharacterEllipsis"
-                         ToolTipService.ToolTip="{x:Bind ViewModel.ServerIdentity, Mode=OneWay}" Style="{StaticResource MetricLabelStyle}" />
-            </StackPanel>
-            <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="4">
-              <TextBlock Text="当前世界" Style="{StaticResource MetricLabelStyle}" />
-              <TextBlock Text="{x:Bind ViewModel.ActiveSave, Mode=OneWay}" TextTrimming="CharacterEllipsis" Style="{StaticResource MetricValueStyle}" />
-            </StackPanel>
-            <StackPanel Grid.Column="2" VerticalAlignment="Center" Spacing="4" MinWidth="100">
-              <TextBlock Text="在线玩家" Style="{StaticResource MetricLabelStyle}" />
-              <TextBlock Text="{x:Bind ViewModel.PlayerCount, Mode=OneWay}" Style="{StaticResource MetricValueStyle}" />
-            </StackPanel>
-            <Button Grid.Column="3" Content="服务器详情" VerticalAlignment="Center">
-              <Button.Flyout>
-                <Flyout>
-                  <StackPanel Spacing="10">
-                    <TextBlock Text="世界 UID" Style="{StaticResource SectionHeadingStyle}" />
-                    <TextBlock Text="{x:Bind ViewModel.WorldUid, Mode=OneWay}" FontFamily="Consolas" IsTextSelectionEnabled="True" />
-                    <Button Content="复制 UID" Click="CopyUid_Click" />
-                    <TextBlock Text="帧时间" Style="{StaticResource MetricLabelStyle}" />
-                    <TextBlock Text="{x:Bind ViewModel.FrameTime, Mode=OneWay}" />
-                    <TextBlock Text="磁盘可用" Style="{StaticResource MetricLabelStyle}" />
-                    <TextBlock Text="{x:Bind ViewModel.FreeDisk, Mode=OneWay}" />
-                    <TextBlock Text="{x:Bind ViewModel.PowerState, Mode=OneWay}" />
-                  </StackPanel>
-                </Flyout>
-              </Button.Flyout>
-            </Button>
-          </Grid>
-        </Border>
+        <StackPanel Spacing="8">
+          <InfoBar x:Name="UpdateBanner" IsOpen="False" Severity="Informational" IsClosable="True">
+            <InfoBar.ActionButton>
+              <Button x:Name="SteamUpdateNoticeButton" Content="查看更新" Click="OpenSteamUpdate_Click"
+                      Style="{StaticResource CompactPalButtonStyle}" />
+            </InfoBar.ActionButton>
+          </InfoBar>
+          <Border Style="{StaticResource GroupedSurfaceStyle}" Padding="20,16">
+            <Grid ColumnSpacing="20">
+              <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="1.4*" /><ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" />
+              </Grid.ColumnDefinitions>
+              <StackPanel Spacing="4">
+                <TextBlock Text="{x:Bind ViewModel.ServerState, Mode=OneWay}" FontSize="24" FontWeight="SemiBold" />
+                <TextBlock Text="{x:Bind ViewModel.ServerIdentity, Mode=OneWay}" TextTrimming="CharacterEllipsis"
+                           ToolTipService.ToolTip="{x:Bind ViewModel.ServerIdentity, Mode=OneWay}" Style="{StaticResource MetricLabelStyle}" />
+              </StackPanel>
+              <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="4">
+                <TextBlock Text="当前世界" Style="{StaticResource MetricLabelStyle}" />
+                <TextBlock Text="{x:Bind ViewModel.ActiveSave, Mode=OneWay}" TextTrimming="CharacterEllipsis" Style="{StaticResource MetricValueStyle}" />
+              </StackPanel>
+              <StackPanel Grid.Column="2" VerticalAlignment="Center" Spacing="4" MinWidth="100">
+                <TextBlock Text="在线玩家" Style="{StaticResource MetricLabelStyle}" />
+                <TextBlock Text="{x:Bind ViewModel.PlayerCount, Mode=OneWay}" Style="{StaticResource MetricValueStyle}" />
+              </StackPanel>
+              <Button Grid.Column="3" Content="服务器详情" VerticalAlignment="Center">
+                <Button.Flyout>
+                  <Flyout>
+                    <StackPanel Spacing="10">
+                      <TextBlock Text="世界 UID" Style="{StaticResource SectionHeadingStyle}" />
+                      <TextBlock Text="{x:Bind ViewModel.WorldUid, Mode=OneWay}" FontFamily="Consolas" IsTextSelectionEnabled="True" />
+                      <Button Content="复制 UID" Click="CopyUid_Click" />
+                      <TextBlock Text="帧时间" Style="{StaticResource MetricLabelStyle}" />
+                      <TextBlock Text="{x:Bind ViewModel.FrameTime, Mode=OneWay}" />
+                      <TextBlock Text="磁盘可用" Style="{StaticResource MetricLabelStyle}" />
+                      <TextBlock Text="{x:Bind ViewModel.FreeDisk, Mode=OneWay}" />
+                      <TextBlock Text="{x:Bind ViewModel.PowerState, Mode=OneWay}" />
+                    </StackPanel>
+                  </Flyout>
+                </Button.Flyout>
+              </Button>
+            </Grid>
+          </Border>
+        </StackPanel>
 
         <Grid Grid.Row="1" Padding="18,4" ColumnSpacing="16">
           <Grid.ColumnDefinitions>

@@ -158,6 +158,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
         finally { _initializingSettings = false; }
     }
 
+    public Task StartUpdatedServerAsync() => RunOperationAsync("启动更新后的服务器", _manager.StartActiveAsync);
+
     public async Task ExecuteStartupChoiceAsync(StartupChoice choice)
     {
         switch (choice.Mode)

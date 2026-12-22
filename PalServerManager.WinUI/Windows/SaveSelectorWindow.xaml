@@ -36,6 +36,12 @@
         <StackPanel Spacing="3" Margin="0,0,0,2">
           <TextBlock Text="选择存档" FontSize="23" FontWeight="SemiBold" />
           <TextBlock Text="双击世界即可启动。回档仅适用于标记为「当前」的世界。" Foreground="{StaticResource PalMutedTextBrush}" FontSize="12" />
+          <InfoBar x:Name="UpdateBanner" IsOpen="False" Severity="Informational" IsClosable="True">
+            <InfoBar.ActionButton>
+              <Button x:Name="SteamUpdateNoticeButton" Content="查看更新" Click="OpenSteamUpdate_Click"
+                      Style="{StaticResource CompactPalButtonStyle}" />
+            </InfoBar.ActionButton>
+          </InfoBar>
         </StackPanel>
 
         <Border x:Name="MigrationNotice" Grid.Row="1" Style="{StaticResource GroupedSurfaceStyle}" Padding="14,10" Visibility="Collapsed">
@@ -59,6 +65,7 @@
                 <Button.Flyout>
                   <MenuFlyout>
                     <MenuFlyoutItem Text="服务器设置…" Click="OpenServerSetup_Click" />
+                    <MenuFlyoutItem Text="服务器更新…" Click="OpenSteamUpdate_Click" />
                     <MenuFlyoutItem Text="数据位置…" Click="ShowDataLocation_Click" />
                   </MenuFlyout>
                 </Button.Flyout>

@@ -76,7 +76,7 @@ public partial class App : Application
             var showSetup = Environment.GetCommandLineArgs().Skip(1).Any(arg => arg == "--setup");
             if (showSetup || assessment?.Kind != ServerStateKind.Ready || document.Servers.Count != 1)
             {
-                setup = new ServerSetupWindow(serverRegistry, serverState, firstRunSetup, ShowDataLocationAsync);
+                setup = new ServerSetupWindow(appPaths, serverRegistry, serverState, firstRunSetup, ShowDataLocationAsync);
                 var setupResult = setup.ShowAsync();
                 dataChoice?.Close();
                 dataChoice = null;
@@ -120,7 +120,7 @@ public partial class App : Application
             if (!processes.GetSnapshot().IsRunning)
             {
                 var selectorViewModel = new SaveSelectorViewModel(slots, backups, worldSettings, deletion);
-                selector = new SaveSelectorWindow(selectorViewModel, worldSettings, slots, discovery, importer, manager, ShowDataLocationAsync);
+                selector = new SaveSelectorWindow(selectorViewModel, worldSettings, slots, discovery, importer, manager, context.ServerPaths.ServerRoot, ShowDataLocationAsync);
                 var selectorChoice = selector.ShowAsync();
                 dataChoice?.Close();
                 dataChoice = null;
@@ -131,7 +131,7 @@ public partial class App : Application
 
             }
             var viewModel = new MainViewModel(context, processes, rest, slots, backups, roster, manager, new SettingsService(context, safeFiles), worldSettings, keepAwake);
-            MainWindow = new MainWindow(viewModel, worldSettings, manager, startupChoice, ShowDataLocationAsync);
+            MainWindow = new MainWindow(viewModel, worldSettings, manager, context.ServerPaths.ServerRoot, startupChoice, ShowDataLocationAsync);
             MainWindow.Activate();
             dataChoice?.Close();
             selector?.Dismiss();

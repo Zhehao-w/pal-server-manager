@@ -13,6 +13,11 @@ namespace HaoHaoTianTian.PalHR.Windows;
 // Setup is deliberately separate from MainWindow: no server operation is created until state is ready.
 public sealed class ServerSetupWindow : Window
 {
+    private readonly AppPaths _appPaths;
+    private readonly Button _tool = new() { Content = "管理 SteamCMD…", Style = Style("CompactPalButtonStyle") };
+    private readonly Button _initialize = new() { Content = "初始化服务器…", Style = Style("CompactPalButtonStyle") };
+    private readonly Button _steamAction = new() { Content = "安装 PalServer…", Style = Style("CompactPalButtonStyle") };
+    private readonly TextBlock _steamState = DataLocationDialog.Line("可通过 Valve SteamCMD 下载服务器，无需 Steam 账号。");
     private readonly ServerRegistryService _registry;
     private readonly ServerStateService _serverState;
     private readonly FirstRunServerSetupService _firstRunSetup;
@@ -41,8 +46,9 @@ public sealed class ServerSetupWindow : Window
     private bool _dpiWatcherAttached;
     private double _lastRasterizationScale;
 
-    public ServerSetupWindow(ServerRegistryService registry, ServerStateService serverState, FirstRunServerSetupService firstRunSetup, Func<XamlRoot, Task> showDataLocationAsync)
+    public ServerSetupWindow(AppPaths appPaths, ServerRegistryService registry, ServerStateService serverState, FirstRunServerSetupService firstRunSetup, Func<XamlRoot, Task> showDataLocationAsync)
     {
+        _appPaths = appPaths;
         _registry = registry;
         _serverState = serverState;
         _firstRunSetup = firstRunSetup;
@@ -89,7 +95,13 @@ public sealed class ServerSetupWindow : Window
         _managementButtons.Children.Add(_relocate);
         _managementButtons.Children.Add(_remove);
         _managementButtons.Children.Add(dataLocation);
-        _panel.Children.Add(Step("1  服务器", _servers, _candidates, _registryButtons, _managementButtons));
+        var install = new Button { Content = "安装新服务器…", Style = Style("CompactPalButtonStyle") };
+        var steamButtons = new StackPanel { Spacing = 8, Orientation = Orientation.Horizontal };
+        steamButtons.Children.Add(install);
+        steamButtons.Children.Add(_tool);
+        steamButtons.Children.Add(_steamAction);
+        _panel.Children.Add(Step("1  选择已有服务器", _servers, _candidates, _registryButtons, _managementButtons));
+        _panel.Children.Add(Step("安装与迁移 · SteamCMD", _steamState, steamButtons, _initialize));
         _panel.Children.Add(Step("2  当前世界", _status, _summary));
         _panel.Children.Add(Step("3  启动配置", _configStatus, _checkConfig));
 
@@ -109,7 +121,7 @@ public sealed class ServerSetupWindow : Window
         root.SizeChanged += (_, args) =>
         {
             var narrow = args.NewSize.Width < 550;
-            _registryButtons.Orientation = _managementButtons.Orientation = narrow ? Orientation.Vertical : Orientation.Horizontal;
+            steamButtons.Orientation = _registryButtons.Orientation = _managementButtons.Orientation = narrow ? Orientation.Vertical : Orientation.Horizontal;
             actions.Orientation = args.NewSize.Width < 340 ? Orientation.Vertical : Orientation.Horizontal;
         };
         var rootScroller = new ScrollViewer
@@ -163,6 +175,7 @@ public sealed class ServerSetupWindow : Window
                 return;
             }
             _pendingRoot = null;
+            RefreshSteamAction(null);
             _status.Text = _candidates.Items.Count == 0 ? "常见 Steam 位置中没有找到可用 PalServer。请选择 PalServer.exe。" : "请选择发现的 PalServer 安装。";
             _summary.Text = "";
             _attach.Visibility = _refresh.Visibility = Visibility.Collapsed;
@@ -203,6 +216,41 @@ public sealed class ServerSetupWindow : Window
         };
         dataLocation.Click += async (_, _) => await RunAsync(() => showDataLocationAsync(root.XamlRoot));
         _refresh.Click += async (_, _) => await RunAsync(AssessSelectedAsync);
+        string? CurrentPath() => SelectedServer()?.ServerRoot ?? _pendingRoot;
+        install.Click += async (_, _) => await RunAsync(async () =>
+        {
+            var installed = await SteamServerDialogs.InstallAsync(this, root.XamlRoot, _appPaths, _registry, null, false);
+            if (installed is null) return;
+            var exe = new ServerPaths(installed).ServerExe;
+            if (_document.Servers.Count == 0) await SelectPendingAsync(exe);
+            else await RegisterAsync(exe);
+        });
+        _tool.Click += async (_, _) => await RunAsync(async () =>
+        {
+            var game = CurrentPath();
+            await SteamServerDialogs.ManageToolAsync(this, root.XamlRoot, _appPaths, _registry,
+                game is not null && SteamCmdProvider.HasBinding(game) ? game : null);
+            await AssessSelectedAsync();
+        });
+        _initialize.Click += async (_, _) => await RunAsync(async () =>
+        {
+            if (CurrentPath() is not { } path) return;
+            await SteamServerDialogs.InitializeAsync(root.XamlRoot, _appPaths, path);
+            await AssessSelectedAsync();
+        });
+        _steamAction.Click += async (_, _) => await RunAsync(async () =>
+        {
+            if (CurrentPath() is not { } path) return;
+            var selected = SelectedServer();
+            var server = selected ?? RegisteredServer.Create("Steam 服务器", path);
+            var retry = SteamCmdProvider.IsUpdatePending(path);
+            var installed = await SteamServerDialogs.InstallAsync(this, root.XamlRoot, _appPaths, _registry,
+                retry ? null : server, selected is not null, retry ? server : null);
+            if (installed is null) return;
+            if (selected is null) await SelectPendingAsync(new ServerPaths(installed).ServerExe);
+            else await RefreshAsync();
+            _feedback.Text = retry ? "下载已恢复，服务器仍关闭。" : "存档和配置已验证，请使用新目录开服。";
+        });
         _checkConfig.Click += async (_, _) => await RunAsync(async () =>
         {
             var serverRoot = SelectedServer()?.ServerRoot ?? _pendingRoot;
@@ -307,6 +355,7 @@ public sealed class ServerSetupWindow : Window
     private async Task AssessSelectedAsync()
     {
         var server = SelectedServer();
+        RefreshSteamAction(server?.ServerRoot ?? _pendingRoot);
         if (server is null)
         {
             if (_pendingRoot is not null) { await AssessPendingAsync(); return; }
@@ -355,9 +404,25 @@ public sealed class ServerSetupWindow : Window
         await AssessPendingAsync();
     }
 
+    private void RefreshSteamAction(string? path)
+    {
+        var bound = path is not null && SteamCmdProvider.HasBinding(path);
+        var retry = path is not null && SteamCmdProvider.IsUpdatePending(path);
+        _tool.Content = bound ? "重新定位 SteamCMD…" : "管理 SteamCMD…";
+        _steamAction.Content = retry ? "恢复下载…" : "迁移到 SteamCMD…";
+        _steamAction.Visibility = retry || !bound && ServerRootService.IsValidRoot(path) ? Visibility.Visible : Visibility.Collapsed;
+        _initialize.Visibility = bound && !retry && ServerRootService.IsValidRoot(path) &&
+            !Directory.Exists(new ServerPaths(path!).ActivePath) ? Visibility.Visible : Visibility.Collapsed;
+        _steamState.Text = retry ? "下载未完成，请先恢复。工具已移动时请重新定位 SteamCMD。" :
+            bound ? "此服务器由 SteamCMD 管理。换电脑后请重新确认工具位置。" :
+            path is null ? "没有服务器？选择两个目录，自动下载工具和专用服务器，无需 Steam 账号。" :
+            "可另装一台服务器，或停服后迁移当前世界和配置，保留旧副本。";
+    }
+
     private async Task AssessPendingAsync()
     {
         if (_pendingRoot is not { } path) return;
+        RefreshSteamAction(path);
         _continue.Visibility = _attach.Visibility = Visibility.Collapsed;
         _continue.IsEnabled = _attach.IsEnabled = false;
         _refresh.Visibility = Visibility.Visible;

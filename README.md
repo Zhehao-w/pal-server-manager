@@ -37,6 +37,10 @@ Download the current `PalServerManager-vX.Y.Z-win-x64.zip` from the **[latest Gi
 
 Official release archives are framework-dependent Windows x64 builds produced by GitHub Actions. They are not installers.
 
+### Upgrading from v2.8
+
+Close the Manager before replacing its application files. Keep your existing `Data\` folder and any separately installed tools. If you use AppData, leave it in place. Your Steam desktop server can keep running from its current location. To switch to Manager-controlled updates, [migrate to SteamCMD](#install-migrate-or-update-with-steamcmd) after saving and stopping the server.
+
 ## Requirements
 
 - Windows x64
@@ -48,12 +52,26 @@ Official release archives are framework-dependent Windows x64 builds produced by
 
 1. Download the latest release ZIP and extract it.
 2. Run `PalServerManager.WinUI.exe`.
-3. Select your server's `PalServer.exe` (or use **Auto Detect**).
+3. To install a new server, see [SteamCMD setup](#install-migrate-or-update-with-steamcmd). Otherwise, select your server's `PalServer.exe` (or use **Auto Detect**).
 4. Setup checks the server installation, current world identity and launch configuration separately. Choose **接入并继续** (“Attach and continue”) once the world check passes. Attaching registers the existing `SaveGames\0` world in place; it does not change saves or configuration.
 5. Import any additional saves you want to manage.
 6. Use **检查启动配置** (“Check launch configuration”), fix any reported issue, then select a world and start the server.
 
-If PalServer has not created a world yet, start it once outside the Manager, wait for the first save, stop it, and then recheck in the Manager.
+If an existing desktop Steam server has not created a world yet, start it once outside the Manager, wait for the first save, stop it, and then recheck in the Manager.
+
+## Install, migrate, or update with SteamCMD
+
+Existing installations from the Steam desktop app continue to work. Update those in Steam, or use the Manager to install an independent SteamCMD server. The Manager does not edit Steam library manifests, require a Steam account, or update a desktop Steam directory.
+
+- **Install** — In **服务器设置**, choose **安装新服务器…**. Type or browse for two separate writable folders outside Steam libraries. Use an empty server folder such as `D:\PalServers\Palworld`. Allow several GB for downloads and extra space for migration. You can also install the tool separately under **管理 SteamCMD…**. The Manager checks Valve's signature with Windows PowerShell, uses anonymous access for App ID 2394010, and verifies the installed build and executables.
+- **First world** — Choose **初始化服务器…** to configure local REST, launch PalServer, verify and save the new world, then shut down gracefully. Cancelling stops the wait and may leave PalServer running. You can also run it manually once. Recheck the world and select **接入并继续**.
+- **Migrate** — Save and stop the desktop Steam server, select it, then choose **迁移到 SteamCMD…**. Enter supported Steam launch options manually, including any custom `-port`. Check external mods before starting. The Manager copies and verifies the complete `Pal\Saved` tree, including parked worlds, configuration and native backups. It leaves the source intact. Files outside that tree, including some mods, need separate installation. Existing registrations retain their ID, Manager settings and snapshots. Even on first attachment the Manager checks for a running server at the old path. Verify the new worlds, settings and connections before retiring the old copy.
+- **Update** — The world picker and dashboard show newer public builds. The dashboard checks again every six hours. Use **管理设置 → 服务器更新…** to check manually. Confirming an update saves and stops the managed server and verifies a protection snapshot before downloading. You can start the current world after verification or leave it stopped. An interrupted update blocks launch until recovery. Retry keeps the required build even if Steam is temporarily unavailable. World snapshots cannot restore Steam binaries.
+- **Move** — Keep the server's `.pal-manager-*` files. Tools inside the Manager folder use relative paths. After moving, use **重新定位 SteamCMD…** to confirm the tool on the new machine or select a new directory.
+
+**After moving the server:** a Windows Firewall rule that names the old executable does not follow the new path. Use the migration result or **服务器更新…** to copy the program path and open firewall settings. Confirm any suggested path against the actual UDP listener after starting. If friends can no longer connect, open **Windows Defender Firewall with Advanced Security → Inbound Rules**, review the old rule, and create a custom inbound rule scoped to the new executable that actually listens (often `Pal\Binaries\Win64\PalServer-Win64-Shipping-Cmd.exe`), the existing game UDP port (default 8211), and the same network profiles and source restrictions as before. Do not open REST or RCON. The Manager makes no firewall or router changes. See [Microsoft firewall guidance](https://learn.microsoft.com/en-us/windows/security/operating-system-security/network-security/windows-firewall/create-an-inbound-port-rule) and the [Pocketpair server guide](https://docs.palworldgame.com/getting-started/deploy-dedicated-server/).
+
+**Before inviting players back**, start the migrated world and check the server name, world UID, player progress and game port. Save, restart and reconnect to confirm the same world loads. Keep the old server stopped during these checks. The two copies do not sync, so starting the old copy later can split player progress.
 
 ## Launch configuration and REST
 
@@ -66,11 +84,11 @@ The **检查启动配置** button is available during server setup, in the world
 
 See Pocketpair’s [dedicated server settings](https://docs.palworldgame.com/settings-and-operation/configuration/) for background.
 
-## What's new in 2.8.0
+## What's new in 2.9.0
 
-- Check the server, active world and launch settings separately before attaching.
-- Move Manager data to a portable folder and relocate an existing server without creating a new registration. Supported older profiles are checked in memory and upgraded during normal startup.
-- Open **管理设置** in the world picker or dashboard for **服务器设置…** and **数据位置…**.
+- Install SteamCMD and PalServer and initialize the first world from setup.
+- Migrate a Steam installation with save verification and Windows Firewall guidance.
+- Review public build updates, retry interrupted downloads and optionally restart after verification.
 
 ## Data location and moving to another PC
 
