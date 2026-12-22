@@ -26,6 +26,17 @@ public partial class App : Application
 
     protected override async void OnLaunched(LaunchActivatedEventArgs args)
     {
+        // Exercise WinUI initialization and bundled resources without loading any user state.
+        if (Environment.GetCommandLineArgs() is [_, "--verify-package"])
+        {
+            var app = AppPaths.ForCurrentInstall();
+            var expected = Path.Combine(Environment.CurrentDirectory, "Data");
+            var portable = new PortableStateService(app).PortablePaths;
+            var valid = PathSafety.PathsEqual(expected, portable.LocalStateRoot)
+                && Resources["CompactPalButtonStyle"] is Style && ManagerDialogs.Notices().Length > 0;
+            Environment.Exit(valid ? 0 : 1);
+            return;
+        }
         if (!_isPrimary)
         {
             _singleInstance.Dispose();

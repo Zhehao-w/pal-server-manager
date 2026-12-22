@@ -18,20 +18,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/build
-        with:
-          publish: ${{ github.event_name == 'pull_request' }}
-      - name: Include notices in PR preview
-        if: github.event_name == 'pull_request'
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          Copy-Item -LiteralPath ./LICENSE, ./docs/ASSETS.md -Destination ./artifacts/WinUI/
-      - name: Upload PR preview build
-        if: github.event_name == 'pull_request'
+      - name: Upload tested Windows executable
         uses: actions/upload-artifact@v4
         with:
-          name: PalServerManager-PR-preview
-          path: .\artifacts\WinUI
-          compression-level: 1
+          name: PalServerManager-win-x64
+          path: artifacts/WinUI/PalServerManager.exe
+          compression-level: 0
           retention-days: 7
           if-no-files-found: error

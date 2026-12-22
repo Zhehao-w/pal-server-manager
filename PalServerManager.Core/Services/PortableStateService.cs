@@ -27,7 +27,7 @@ public sealed class PortableStateService(AppPaths legacyPaths)
     }
 
     // The choice is tied to this installation and this counterpart, not a
-    // global default that can silently choose another data set after copying the ZIP.
+    // global default that can silently choose another data set after moving the Manager.
     private string ChoicePath => Path.Combine(PortablePaths.InstallRoot, ".data-location.json");
     private sealed record RootPreference(int Version, string Machine, string Source, string Destination, bool UsePortable, string OtherRegistry);
 

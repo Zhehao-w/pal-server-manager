@@ -9,6 +9,29 @@ internal enum RestoreMode { Restore, Start, Restart }
 
 internal static class ManagerDialogs
 {
+    internal static string Notices()
+    {
+        static string Read(string name)
+        {
+            using var stream = typeof(ManagerDialogs).Assembly.GetManifestResourceStream(name)
+                ?? throw new InvalidDataException($"缺少许可文件 {name}");
+            using var reader = new StreamReader(stream);
+            return reader.ReadToEnd();
+        }
+        return Read("LICENSE") + "\n\n" + Read("ASSETS.md");
+    }
+
+    internal static async Task ShowAboutAsync(XamlRoot root)
+    {
+        var text = Note(Notices());
+        text.IsTextSelectionEnabled = true;
+        await new ContentDialog
+        {
+            XamlRoot = root, Title = $"{App.ProductName} v{App.Version}", CloseButtonText = "关闭",
+            Content = new ScrollViewer { Content = text, MaxHeight = Math.Clamp(root.Size.Height - 210, 120, 480) }
+        }.ShowAsync();
+    }
+
     internal static bool CopyText(string text)
     {
         try

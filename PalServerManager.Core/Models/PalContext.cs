@@ -7,8 +7,12 @@ public sealed record AppPaths(string InstallRoot, string LocalStateRoot)
     public string ServerRegistryPath => Path.Combine(LocalStateRoot, "Servers.json");
     public string ServersStateRoot => Path.Combine(LocalStateRoot, "Servers");
 
+    // Self-extracting builds may resolve AppContext.BaseDirectory to the runtime cache.
+    internal static string ExecutableDirectory => Path.GetDirectoryName(Environment.ProcessPath)
+        ?? throw new InvalidOperationException("无法确定管理器程序目录。");
+
     public static AppPaths ForCurrentInstall() => ForExplicitRoots(
-        AppContext.BaseDirectory,
+        ExecutableDirectory,
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PalServerManager"));
 
     // Tests and external diagnostics must pass both roots explicitly. Never infer

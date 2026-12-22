@@ -201,6 +201,9 @@ public sealed partial class MainWindow : Window
     private async void Diagnostics_Click(object sender, RoutedEventArgs e) =>
         await OpenSettingsAsync(() => SteamServerDialogs.DiagnosticsAsync(RootGrid.XamlRoot, _manager, _serverRoot));
 
+    private async void About_Click(object sender, RoutedEventArgs e) =>
+        await OpenSettingsAsync(() => ManagerDialogs.ShowAboutAsync(RootGrid.XamlRoot));
+
     private async void BackupSpace_Click(object sender, RoutedEventArgs e) =>
         await OpenSettingsAsync(() => SteamServerDialogs.BackupSpaceAsync(RootGrid.XamlRoot, _manager.Backups, BackupWarning));
 

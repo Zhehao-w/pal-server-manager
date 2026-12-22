@@ -75,6 +75,7 @@
                     <MenuFlyoutItem Text="服务器诊断…" Click="Diagnostics_Click" />
                     <MenuFlyoutItem Text="备份空间…" Click="BackupSpace_Click" />
                     <MenuFlyoutItem Text="数据位置…" Click="ShowDataLocation_Click" />
+                    <MenuFlyoutItem Text="关于与许可…" Click="About_Click" />
                   </MenuFlyout>
                 </Button.Flyout>
               </Button>

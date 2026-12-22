@@ -33,25 +33,23 @@ PalServerManager is an unofficial WinUI 3 desktop utility for people who run a l
 
 ## Download
 
-Download the current `PalServerManager-vX.Y.Z-win-x64.zip` from the **[latest GitHub Release](https://github.com/Zhehao-w/pal-server-manager/releases/latest)**. Extract it to a writable folder separate from PalServer, then run `PalServerManager.WinUI.exe`.
+Starting with v3.0.0, download **PalServerManager.exe** from [GitHub Releases](https://github.com/Zhehao-w/pal-server-manager/releases) into a dedicated writable folder separate from PalServer. The optional SHA256SUMS.txt contains its SHA-256 checksum. For v2.x, extract the release ZIP and run PalServerManager.WinUI.exe.
 
-Official release archives are framework-dependent Windows x64 builds produced by GitHub Actions. They are not installers.
+The Windows x64 executable bundles .NET 10 and the Windows App SDK. The first launch extracts runtime files to a per-user cache. Keep the EXE beside your portable data when upgrading. Open **管理设置 → 关于与许可** for the embedded license and asset notices.
 
 ### Upgrading from v2.8 or v2.9
 
-Close the Manager before replacing its application files. Keep your existing `Data\` folder and any separately installed tools. If you use AppData, leave it in place. Your Steam desktop server can keep running from its current location. If an older Manager started a separate KeepAwake helper, that helper can stay active until the server process exits. Restart the server once to switch fully to Manager-owned sleep protection. To switch to Manager-controlled updates, [migrate to SteamCMD](#install-migrate-or-update-with-steamcmd) after saving and stopping the server.
+Close the Manager and put PalServerManager.exe in the old Manager folder. Launch the new EXE instead of the old WinUI launcher. Preserve .data-location.json if present. Keep your existing `Data\` folder and any separately installed tools. If you use AppData, leave it in place. Your Steam desktop server can keep running from its current location. If an older Manager started a separate KeepAwake helper, that helper can stay active until the server process exits. Restart the server once to switch fully to Manager-owned sleep protection. To switch to Manager-controlled updates, [migrate to SteamCMD](#install-migrate-or-update-with-steamcmd) after saving and stopping the server.
 
 ## Requirements
 
 - Windows x64
-- [.NET 10 Runtime (x64)](https://dotnet.microsoft.com/en-us/download/dotnet/10.0)
-- [Windows App SDK 2.4 runtime](https://learn.microsoft.com/en-us/windows/apps/windows-app-sdk/downloads)
 - [Visual C++ Redistributable (x64)](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist)
 
 ## Quick Start
 
-1. Download the latest release ZIP and extract it.
-2. Run `PalServerManager.WinUI.exe`.
+1. Save the v3.0.0 or later EXE in its own folder.
+2. Run `PalServerManager.exe`.
 3. To install a new server, see [SteamCMD setup](#install-migrate-or-update-with-steamcmd). Otherwise, select your server's `PalServer.exe` (or use **Auto Detect**).
 4. Setup checks the server installation, current world identity and launch configuration separately. Choose **接入并继续** (“Attach and continue”) once the world check passes. Attaching registers the existing `SaveGames\0` world in place; it does not change saves or configuration.
 5. Use **扫描与导入** to find additional local worlds or import from another folder. Double-click a world to start it.
@@ -101,8 +99,8 @@ New setups store Manager state in `Data\` next to the application. It includes r
 
 - Stop all registered PalServers. In setup, open **数据位置… → 迁移到便携目录**. It copies and verifies the data without changing game files or deleting the old copy. If the copy is interrupted, keep the source and retry; two existing data sets are never merged. When prompted, compare server names, world counts and registry timestamps. Leave **记住此次选择** checked to save the choice for this installation. If the remembered folder disappears, restore it or explicitly select another copy. If the other registration changes, Manager asks again. **数据位置… → 下次重新选择数据目录** clears the choice.
 - Choose **重启并使用便携数据**, or reopen Manager and choose **使用便携数据**. Changes to the old folder after migration are not synchronized. If the migration is still verifiable, you can keep the old copy (the default) or choose **验证旧副本…** and separately confirm permanent deletion of the displayed AppData directory, including its old backups. Cleanup refuses when verification fails. It does not delete the current Data or any PalServer files. To try later, open **数据位置… → 验证旧副本…** in portable mode.
-- For later moves, exit Manager and stop PalServer, then copy **both complete folders**: the Manager folder (including `Data\`) and the PalServer folder (including `Pal\Saved`). Don't move a server mid-transaction. When updating the Manager ZIP, keep your existing `Data\`.
-- If the PalServer location changes, choose **重新定位…** and select its new `PalServer.exe`. Manager checks the worlds before updating the path and retains the original registration. If the old path is still reachable, use **管理设置 → 服务器设置…** before starting the server, or launch `PalServerManager.WinUI.exe --setup` directly.
+- For later moves, exit Manager and stop PalServer, then copy **both complete folders**: the Manager folder (including `Data\`) and the PalServer folder (including `Pal\Saved`). Don't move a server mid-transaction. When replacing the Manager EXE, keep your existing `Data\`.
+- If the PalServer location changes, choose **重新定位…** and select its new `PalServer.exe`. Manager checks the worlds before updating the path and retains the original registration. If the old path is still reachable, use **管理设置 → 服务器设置…** before starting the server, or launch `PalServerManager.exe --setup` directly.
 
 If you only have an existing PalServer folder and **no** Manager data, use **接入并继续** to register its current world first. Then import any additional copied slots. Where safe, the Manager adopts copied canonical folders such as `0 - Slot NNN - <tag>` in place.
 
@@ -127,10 +125,10 @@ Version detection now includes the Shipping binaries. Expect a one-time snapshot
 Build on Windows x64 with the .NET 10 SDK. Windows App SDK and other package dependencies are restored through NuGet. From the repository root:
 
 ```powershell
-dotnet restore .\pal-server-manager.slnx
+dotnet restore .\pal-server-manager.slnx -p:Configuration=Release
 dotnet build .\pal-server-manager.slnx -c Release --no-restore
 dotnet run --project .\PalServerManager.RegressionTests\PalServerManager.RegressionTests.csproj -c Release --no-build
-dotnet publish .\PalServerManager.WinUI\PalServerManager.WinUI.csproj -c Release -r win-x64 --self-contained false -o .\artifacts\WinUI
+dotnet publish .\PalServerManager.WinUI\PalServerManager.WinUI.csproj -c Release -o .\artifacts\WinUI
 ```
 
 To run selected tests, append a name filter such as `-- "1.1 REST"` to the test command. A filter matching no tests exits with an error.

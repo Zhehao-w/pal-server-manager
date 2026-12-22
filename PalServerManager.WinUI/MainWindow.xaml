@@ -38,6 +38,7 @@
               <MenuFlyoutItem Text="备份空间…" Click="BackupSpace_Click" />
               <ToggleMenuFlyoutItem Text="手动关服后退出管理器" IsChecked="{x:Bind ViewModel.ExitAfterStop, Mode=TwoWay}" />
               <MenuFlyoutItem Text="数据位置…" Click="OpenDataLocation_Click" />
+              <MenuFlyoutItem Text="关于与许可…" Click="About_Click" />
             </MenuFlyout>
           </Button.Flyout>
         </Button>

@@ -1,9 +1,5 @@
 name: Build and test PalServerManager
-description: Build the Windows solution once and optionally publish the tested binaries.
-inputs:
-  publish:
-    description: Prepare the win-x64 application for packaging.
-    required: true
+description: Build, test and verify the self-contained Windows x64 executable.
 runs:
   using: composite
   steps:
@@ -18,7 +14,9 @@ runs:
     - name: Synthetic regression tests
       shell: pwsh
       run: dotnet (Resolve-Path ./PalServerManager.RegressionTests/bin/Release/*/PalServerManager.RegressionTests.dll).Path
-    - name: Publish WinUI
-      if: inputs.publish == 'true'
+    - name: Publish standalone WinUI executable
       shell: pwsh
-      run: dotnet publish ./PalServerManager.WinUI -c Release -r win-x64 --self-contained false --no-build -o ./artifacts/WinUI
+      run: dotnet publish ./PalServerManager.WinUI -c Release --no-build -o ./artifacts/WinUI
+    - name: Verify single file, cold and warm startup
+      shell: pwsh
+      run: ./.github/scripts/Test-Package.ps1 -PublishDir ./artifacts/WinUI

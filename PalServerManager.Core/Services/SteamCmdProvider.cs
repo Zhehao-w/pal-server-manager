@@ -20,7 +20,7 @@ public sealed class SteamCmdProvider
     private static readonly SemaphoreSlim Operations = new(1, 1);
     private readonly SafeFileService _files = new();
     private readonly Func<string, IEnumerable<string>, TimeSpan, CancellationToken, Task<string>>? _simulate;
-    private readonly string _install = Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
+    private readonly string _install = AppPaths.ExecutableDirectory;
     public SteamCmdProvider() { }
 
     private Task<string> ExecuteAsync(string cmd, IEnumerable<string> args, TimeSpan timeout,
