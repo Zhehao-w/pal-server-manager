@@ -84,7 +84,7 @@ The **检查启动配置** button is available during server setup, in the world
 
 See Pocketpair’s [dedicated server settings](https://docs.palworldgame.com/settings-and-operation/configuration/) for background.
 
-## What's new in 2.10.0
+## What's new in 3.0.0
 
 - **Dashboard** — After a manual stop the Manager stays open. Start the current world, switch worlds or update the server here. To restore the previous behavior, enable **管理设置 → 手动关服后退出管理器**. Force stop and deletion still require confirmation. Scheduled shutdown uses the power-off switch as it stands at execution time.
 - **Server tools** — In **管理设置**, choose **服务器诊断** for installation, disk space, world, REST and firewall checks. Use **启动参数** to change supported options for the next Manager launch. Set the game port, public port, public IP, community listing and thread options individually. Review the command preview or choose **恢复默认参数** to clear all overrides. Save to apply on the next launch. Review firewall rules after changing the game port.
