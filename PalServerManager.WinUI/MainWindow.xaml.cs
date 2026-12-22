@@ -31,7 +31,7 @@ public sealed partial class MainWindow : Window
         _manager = manager;
         _serverRoot = serverRoot;
         InitializeComponent();
-        _steamNotice = new SteamUpdateNotice(SteamUpdateNoticeButton, serverRoot);
+        _steamNotice = new SteamUpdateNotice(UpdateBanner, SteamUpdateNoticeButton, serverRoot);
         VersionRun.Text = $"v{App.Version}";
         Title = $"{App.ProductName} · v{App.Version}";
         ExtendsContentIntoTitleBar = true;
@@ -159,7 +159,14 @@ public sealed partial class MainWindow : Window
                 CloseButtonText = "知道了" }.ShowAsync();
             return;
         }
-        await OpenSettingsAsync(() => SteamServerDialogs.UpdateAsync(RootGrid.XamlRoot, _serverRoot, _manager, _steamNotice.Refresh));
+        if (ViewModel.IsBusy) return;
+        var start = false;
+        await OpenSettingsAsync(async () =>
+        {
+            start = await SteamServerDialogs.UpdateAsync(RootGrid.XamlRoot, _serverRoot, _manager, _steamNotice.Refresh);
+        });
+        if (start) await ViewModel.StartUpdatedServerAsync();
+        else await ViewModel.RefreshCommand.ExecuteAsync(null);
     }
 
     private async void OpenDataLocation_Click(object sender, RoutedEventArgs e) =>

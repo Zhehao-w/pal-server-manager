@@ -9,13 +9,14 @@ public static class SteamDesktopProvenance
     // Standard Steam libraries contain steamapps/common/<installation>.
     // Do not depend on the manifest being present: a partial/uninstalled library
     // still isn't a safe SteamCMD installation destination.
-    public static bool IsSteamLibraryInstall(string serverRoot)
+    public static bool IsSteamLibraryInstall(string serverRoot, bool tool = false)
     {
         for (var directory = new DirectoryInfo(Path.GetFullPath(serverRoot)); directory is not null; directory = directory.Parent)
             if ((directory.Name.Equals("common", StringComparison.OrdinalIgnoreCase) &&
                 directory.Parent?.Name.Equals("steamapps", StringComparison.OrdinalIgnoreCase) == true) ||
                 File.Exists(Path.Combine(directory.FullName, "steam.exe")) ||
-                File.Exists(Path.Combine(directory.FullName, "steamapps", "libraryfolders.vdf")))
+                (File.Exists(Path.Combine(directory.FullName, "steamapps", "libraryfolders.vdf")) &&
+                 !(tool && File.Exists(Path.Combine(directory.FullName, "steamcmd.exe")))))
                 return true;
         return false;
     }
@@ -32,6 +33,7 @@ public static class SteamDesktopProvenance
 
 public sealed class SteamSavedMigrationService(AppPaths app)
 {
+    private const string Origin = ".pal-manager-steam-source.json";
     private const string PreviousSteamInstallFile = "PreviousSteamInstall.json";
     private sealed record PreviousSteamInstall(string SourceRoot);
 
@@ -50,16 +52,32 @@ public sealed class SteamSavedMigrationService(AppPaths app)
         return await registry.RelocateAsync(source.Id, new ServerPaths(targetServerRoot).ServerExe, cancellationToken);
     }
 
+    internal static async Task CarryOriginAsync(PalContext context, SafeFileService files, CancellationToken ct)
+    {
+        var source = Path.Combine(context.ServerPaths.ServerRoot, Origin);
+        if (!File.Exists(source)) return;
+        RejectLinkedAncestors(source);
+        var previous = ReadPrevious(source);
+        await files.WriteJsonAsync(Path.Combine(context.StatePaths.StateRoot, PreviousSteamInstallFile), previous,
+            cancellationToken: ct, createOnly: true);
+        RequirePreviousStopped(context);
+    }
+
+    private static PreviousSteamInstall ReadPrevious(string marker)
+    {
+        if (new FileInfo(marker).Length > 32768)
+            throw new InvalidOperationException("旧 Steam 安装记录不完整。请核对管理器数据。");
+        var previous = JsonSerializer.Deserialize<PreviousSteamInstall>(File.ReadAllBytes(marker));
+        if (previous is null || string.IsNullOrWhiteSpace(previous.SourceRoot) || !Path.IsPathFullyQualified(previous.SourceRoot))
+            throw new InvalidOperationException("旧 Steam 安装位置不完整。请核对管理器数据。");
+        return previous;
+    }
+
     internal static void RequirePreviousStopped(PalContext context, Func<ServerPaths, bool>? isRunning = null)
     {
         var marker = Path.Combine(context.StatePaths.StateRoot, PreviousSteamInstallFile);
         if (!File.Exists(marker)) return;
-        if (new FileInfo(marker).Length > 32768)
-            throw new InvalidOperationException("旧 Steam 安装记录不完整。请核对管理器数据。");
-        var prior = JsonSerializer.Deserialize<PreviousSteamInstall>(File.ReadAllBytes(marker))
-            ?? throw new InvalidOperationException("旧 Steam 安装记录不完整。请核对管理器数据。");
-        if (string.IsNullOrWhiteSpace(prior.SourceRoot) || !Path.IsPathFullyQualified(prior.SourceRoot))
-            throw new InvalidOperationException("旧 Steam 安装位置不完整。请核对管理器数据。");
+        var prior = ReadPrevious(marker);
         var sourceRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(prior.SourceRoot));
         // The marker belongs to this Server ID, not its first destination. It is
         // inactive at the old path (including if migration could not rebind the registry).
@@ -125,6 +143,10 @@ public sealed class SteamSavedMigrationService(AppPaths app)
             RequireEmptyTarget();
             cancellationToken.ThrowIfCancellationRequested();
 
+            // Keep the origin with the new installation even if first attachment happens after a restart.
+            await new SafeFileService().WriteJsonAsync(Path.Combine(target.ServerRoot, Origin),
+                new PreviousSteamInstall(Path.GetFullPath(source.ServerRoot)), cancellationToken: cancellationToken);
+            RequireStoppedAndClean();
             // Windows cannot rename over an empty directory. Never delete a nonempty
             // target: a concurrently added file makes this nonrecursive delete fail.
             if (Directory.Exists(targetSaved)) Directory.Delete(targetSaved, recursive: false);

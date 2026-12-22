@@ -15,6 +15,7 @@ internal static partial class RegressionCases
         var registration = RegisteredServer.Create("Migration fixture", oldRoot);
         var app = AppPaths.ForExplicitRoots(Path.Combine(root, "Manager"), Path.Combine(root, "State"));
         var migration = new SteamSavedMigrationService(app);
+        True(new SteamCmdProvider().GetSteamCmdRoot(oldRoot) is null, "desktop install failed update routing");
         True(SteamDesktopProvenance.IsSteamLibraryInstall(oldRoot), "desktop provenance was not recognized");
         True(!SteamDesktopProvenance.IsSteamLibraryInstall(newRoot), "isolated SteamCMD path was misidentified");
         await File.WriteAllTextAsync(Path.Combine(apps, "appmanifest_2394010.acf"), "synthetic desktop manifest");
@@ -44,6 +45,17 @@ internal static partial class RegressionCases
         EqualFileSnapshots(SnapshotFiles(original.SavedRoot), SnapshotFiles(target.SavedRoot));
         True(Directory.Exists(Path.Combine(target.SavedRoot, "EmptyFolder")), "empty folder was not retained");
         EqualFileSnapshots(before, SnapshotFiles(oldRoot));
+        var files = new SafeFileService();
+        var first = new FirstRunServerSetupService(new ServerRegistryService(app, files), new ServerStateService(app, files));
+        var attached = await first.RegisterAndAttachAsync(target.ServerExe, "After migration");
+        var context = PalContext.ForRegisteredServer(app, attached);
+        var checkedPath = "";
+        Throws<InvalidOperationException>(() => SteamSavedMigrationService.RequirePreviousStopped(context, paths =>
+        {
+            checkedPath = paths.ServerRoot;
+            return true;
+        }));
+        Equal(oldRoot, checkedPath);
         Equal("synthetic desktop manifest", await File.ReadAllTextAsync(Path.Combine(apps, "appmanifest_2394010.acf")));
     });
     internal static Task SteamSameIdMigrationAsync() => InTempAsync(async root =>

@@ -43,7 +43,7 @@ public sealed partial class SaveSelectorWindow : Window
         _serverRoot = serverRoot;
         _showDataLocationAsync = showDataLocationAsync;
         InitializeComponent();
-        _steamNotice = new SteamUpdateNotice(SteamUpdateNoticeButton, serverRoot);
+        _steamNotice = new SteamUpdateNotice(UpdateBanner, SteamUpdateNoticeButton, serverRoot);
         VersionRun.Text = $"v{App.Version}";
         Title = $"{App.ProductName} · 选择存档并启动 · v{App.Version}";
         ExtendsContentIntoTitleBar = true;
@@ -76,7 +76,11 @@ public sealed partial class SaveSelectorWindow : Window
         await OpenSettingsAsync(() => DataLocationDialog.OpenSetupAsync(RootGrid.XamlRoot));
 
     private async void OpenSteamUpdate_Click(object sender, RoutedEventArgs e) =>
-        await OpenSettingsAsync(() => SteamServerDialogs.UpdateAsync(RootGrid.XamlRoot, _serverRoot, _manager, _steamNotice.Refresh));
+        await OpenSettingsAsync(async () =>
+        {
+            if (await SteamServerDialogs.UpdateAsync(RootGrid.XamlRoot, _serverRoot, _manager, _steamNotice.Refresh))
+                Complete(new StartupChoice(StartupMode.Existing, (await _slots.LoadAsync()).ActiveSlotId));
+        });
 
     private async void ShowDataLocation_Click(object sender, RoutedEventArgs e) =>
         await OpenSettingsAsync(() => _showDataLocationAsync(RootGrid.XamlRoot));

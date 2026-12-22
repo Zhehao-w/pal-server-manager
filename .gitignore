@@ -70,3 +70,7 @@
 
 # Explicitly reviewed synthetic fixtures may be committed under tests/fixtures
 # with descriptive names, e.g. SaveSlots.synthetic.json (not real runtime names).
+
+**/.steamcmd-trust/
+**/.pal-manager-*
+**/Tools/SteamCMD/

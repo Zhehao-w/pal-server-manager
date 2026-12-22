@@ -106,7 +106,7 @@ public sealed class ServerManagerService(
         if (restartAfterRestore || wasRunning) await StartActiveTransactionalAsync(token);
     }, ct);
 
-    public Task<SteamCmdInstallation> UpdateSteamServerAsync(string steamCmdRoot, string? expectedBuild, CancellationToken ct = default)
+    public Task<SteamCmdInstallation> UpdateSteamServerAsync(string steamCmdRoot, string? expectedBuild, CancellationToken ct = default, IProgress<string>? progress = null)
         => RunExclusiveAsync("更新 PalServer", async token =>
         {
             var path = context.ServerPaths.ServerRoot;
@@ -114,6 +114,8 @@ public sealed class ServerManagerService(
             if (SteamDesktopProvenance.IsSteamLibraryInstall(path))
                 throw new InvalidOperationException("这个目录由 Steam 客户端更新，请先迁移到独立目录。");
 
+            progress?.Report("正在验证 SteamCMD 和当前世界…");
+            await provider.RequireApprovedToolAsync(path, steamCmdRoot, token);
             var registry = await slots.LoadAsync(token);
             await identity.AuditOrThrowAsync(registry, cancellationToken: token);
             if (processes.GetSnapshot().IsRunning)
@@ -122,17 +124,19 @@ public sealed class ServerManagerService(
                 var check = await CheckStartupConfigurationAsync(token);
                 if (!check.Running || !check.Passed)
                     throw new InvalidOperationException("无法确认当前世界的 REST，未停服或更新。请检查配置，或先手动保存停服。");
+                progress?.Report("正在保存世界并等待正常停服…");
                 await SaveAndStopCoreAsync(token, "Server update: shutting down in 10 seconds.");
                 registry = await slots.LoadAsync(token);
                 await identity.AuditOrThrowAsync(registry, cancellationToken: token);
             }
             processes.RequireStopped();
+            progress?.Report("正在检查更新前的保护快照…");
             if (!SteamCmdProvider.IsUpdatePending(path))
                 await backups.CreatePreUpdateSnapshotAsync(registry, registry.ActiveSlotId,
                     await builds.GetCurrentBuildAsync(token), token);
             // An interrupted update already had a verified snapshot before SteamCMD was invoked.
             // Retrying repairs binaries; a successful update never starts the game automatically.
-            return await provider.InstallOrUpdatePalServerAsync(steamCmdRoot, path, token, expectedBuild);
+            return await provider.InstallOrUpdatePalServerAsync(steamCmdRoot, path, token, expectedBuild, progress);
         }, ct);
 
     private void RequireNoPendingDownload()

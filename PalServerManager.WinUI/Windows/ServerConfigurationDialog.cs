@@ -37,7 +37,7 @@ internal static class ServerConfigurationDialog
         }
     }
 
-    private static async Task<(int Port, string Password)?> EditAsync(XamlRoot root, ServerConfigurationCheck check)
+    internal static async Task<(int Port, string Password)?> EditAsync(XamlRoot root, ServerConfigurationCheck check, bool initialize = false)
     {
         var port = new TextBox { Header = "REST 端口", Text = (check.RestPort ?? 8212).ToString() };
         var password = new PasswordBox { Header = "管理员密码", PasswordRevealMode = PasswordRevealMode.Hidden,
@@ -48,8 +48,8 @@ internal static class ServerConfigurationDialog
         panel.Children.Add(port);
         panel.Children.Add(password);
         panel.Children.Add(error);
-        var dialog = new ContentDialog { XamlRoot = root, Title = "快速修复启动配置", Content = panel,
-            PrimaryButtonText = "保存并复查", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close };
+        var dialog = new ContentDialog { XamlRoot = root, Title = initialize ? "首次启动并保存世界" : "快速修复启动配置", Content = panel,
+            PrimaryButtonText = initialize ? "保存配置并初始化" : "保存并复查", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close };
         var number = 0;
         dialog.PrimaryButtonClick += (_, args) =>
         {

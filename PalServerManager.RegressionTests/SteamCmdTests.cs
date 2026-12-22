@@ -42,7 +42,8 @@ internal static partial class RegressionCases
     });
     internal static Task SteamCmdInstallLifecycleAsync() => InTempAsync(async root =>
     {
-        var tools = Path.Combine(root, "Steam CMD");
+        var manager = Path.Combine(root, "Manager");
+        var tools = Path.Combine(manager, "Steam CMD");
         var game = Path.Combine(root, "test server");
         var paths = new ServerPaths(game);
         Directory.CreateDirectory(tools);
@@ -50,7 +51,7 @@ internal static partial class RegressionCases
         var incomingBuild = "100";
         var publicBuild = "101";
         string[] lastArgs = [];
-        var provider = new SteamCmdProvider(async (command, arguments, _, ct) =>
+        var provider = new SteamCmdProvider(manager, async (command, arguments, _, ct) =>
         {
             Equal(tools, command);
             lastArgs = arguments.ToArray();
@@ -71,6 +72,17 @@ internal static partial class RegressionCases
         True(lastArgs.Contains("validate"), "initial install omitted validation");
         True(!SteamCmdProvider.IsUpdatePending(game), "verified install left a pending marker");
         Equal(tools, provider.GetSteamCmdRoot(game)!);
+        True(!new SteamCmdProvider().IsApproved(game, tools), "game marker alone approved automatic execution");
+        var moved = Path.Combine(root, "New Manager");
+        Directory.Move(manager, moved);
+        tools = Path.Combine(moved, "Steam CMD");
+        var movedProvider = new SteamCmdProvider(moved, (_, _, _, _) => throw new Exception("unexpected execution"));
+        Equal(tools, movedProvider.GetSteamCmdRoot(game)!);
+        Directory.CreateDirectory(Path.Combine(tools, "steamapps"));
+        await File.WriteAllTextAsync(Path.Combine(tools, "steamapps", "libraryfolders.vdf"), "synthetic");
+        Equal(tools, movedProvider.GetSteamCmdRoot(game)!);
+        Directory.Move(moved, manager);
+        tools = Path.Combine(manager, "Steam CMD");
         True(Directory.Exists(paths.SavedRoot), "new server did not expose an empty Saved directory for setup");
         True((await provider.CheckForUpdateAsync(tools, game)).UpdateAvailable == true, "newer public build was not reported");
         publicBuild = "99";
@@ -78,9 +90,23 @@ internal static partial class RegressionCases
         await ThrowsAsync<InvalidOperationException>(() => provider.InstallOrUpdatePalServerAsync(tools, game, expectedBuild: "101"));
         True(!lastArgs.Contains("validate"), "routine update unnecessarily requested repairs");
         True(SteamCmdProvider.IsUpdatePending(game), "failed expected build did not preserve the incomplete marker");
+        // Reopen with no UI-supplied target, then relocate the tool while recovery is pending.
+        var external = Path.Combine(root, "Other tools");
+        Directory.Move(tools, external);
+        tools = external;
+        await provider.RebindAsync(game, tools);
+        Equal(tools, provider.GetSteamCmdRoot(game)!);
+        await ThrowsAsync<InvalidOperationException>(() => provider.InstallOrUpdatePalServerAsync(tools, game));
+        True(SteamCmdProvider.IsUpdatePending(game), "stale retry cleared the required public build");
         incomingBuild = "101";
-        Equal("101", (await provider.InstallOrUpdatePalServerAsync(tools, game, expectedBuild: "101")).BuildId);
+        Equal("101", (await provider.InstallOrUpdatePalServerAsync(tools, game)).BuildId);
         True(lastArgs.Contains("validate"), "incomplete update retry skipped validation");
         True(!SteamCmdProvider.IsUpdatePending(game), "verified repair did not clear the incomplete marker");
+        Equal(tools, provider.GetSteamCmdRoot(game)!);
+        await SteamServerOptions.SaveAsync(paths, "-port=9211 -publiclobby", default);
+        Equal("9211", SteamServerOptions.GamePort(paths));
+        Throws<InvalidOperationException>(() => SteamServerOptions.Parse("-port=0"));
+        Throws<InvalidOperationException>(() => SteamServerOptions.Parse("-port=8211 -Port=9999"));
+        Throws<InvalidOperationException>(() => SteamServerOptions.Parse("-unknown"));
     });
 }

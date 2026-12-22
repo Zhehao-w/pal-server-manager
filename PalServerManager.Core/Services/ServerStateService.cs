@@ -133,6 +133,7 @@ public sealed class ServerStateService(AppPaths app, SafeFileService files)
             await files.WriteJsonAsync(Path.Combine(stage, "PlayerActivity.json"), new PlayerActivityDocument(), cancellationToken: cancellationToken);
             await files.WriteJsonAsync(Path.Combine(stage, "WorldBuildState.json"), new BuildStateDocument(), cancellationToken: cancellationToken);
             var stageContext = context with { StatePaths = new ServerStatePaths(stage) };
+            await SteamSavedMigrationService.CarryOriginAsync(stageContext, files, cancellationToken);
             foreach (var slot in registry.Slots)
             {
                 await files.WriteJsonAsync(stageContext.StatePaths.WorldProfilePath(slot.Id), new WorldSettingsProfile
