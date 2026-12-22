@@ -33,9 +33,15 @@ PalServerManager is an unofficial WinUI 3 desktop utility for people who run a l
 
 ## Download
 
-Starting with v3.0.0, download **PalServerManager.exe** from [GitHub Releases](https://github.com/Zhehao-w/pal-server-manager/releases) into a dedicated writable folder separate from PalServer. The optional SHA256SUMS.txt contains its SHA-256 checksum. For v2.x, extract the release ZIP and run PalServerManager.WinUI.exe.
+Download [**PalServerManager.exe**](https://github.com/Zhehao-w/pal-server-manager/releases/latest/download/PalServerManager.exe) for Windows x64 and save it in a dedicated writable folder separate from PalServer. See the [v3.0.0 upgrade notes in Chinese](docs/v3.0.0.md).
 
-The Windows x64 executable bundles .NET 10 and the Windows App SDK. The first launch extracts runtime files to a per-user cache. Keep the EXE beside your portable data when upgrading. Open **管理设置 → 关于与许可** for the embedded license and asset notices.
+The v3.0.0 executable is about **38 MiB** and includes .NET 10 and the Windows App SDK. The first launch extracts runtime files to a per-user cache. Portable data stays in `Data\` beside the EXE. Open **管理设置 → 关于与许可** for the embedded license and asset notices.
+
+To verify the download, compare the PowerShell output below with `SHA256SUMS.txt` from the [same release](https://github.com/Zhehao-w/pal-server-manager/releases).
+
+```powershell
+Get-FileHash .\PalServerManager.exe -Algorithm SHA256
+```
 
 ### Upgrading from v2.8 or v2.9
 

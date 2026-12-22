@@ -50,7 +50,13 @@ jobs:
           $exe = 'artifacts/WinUI/PalServerManager.exe'
           $sums = 'artifacts/WinUI/SHA256SUMS.txt'
           $args = @('release', 'create', $tag, $exe, $sums, '--repo', $env:GITHUB_REPOSITORY,
-                    '--title', "PalServerManager $tag", '--generate-notes', '--verify-tag')
+                    '--title', "PalServerManager $tag", '--verify-tag')
+          $notes = "docs/$tag.md"
+          if (Test-Path -LiteralPath $notes -PathType Leaf) {
+            $args += @('--notes-file', $notes)
+          } else {
+            $args += '--generate-notes'
+          }
           if ($tag -match '-') { $args += '--prerelease' }
           & gh @args
           if ($LASTEXITCODE -ne 0) { throw "Release creation failed for $tag" }
