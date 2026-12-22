@@ -33,7 +33,7 @@ public static class SteamDesktopProvenance
 public sealed class SteamSavedMigrationService(AppPaths app)
 {
     private const string PreviousSteamInstallFile = "PreviousSteamInstall.json";
-    private sealed record PreviousSteamInstall(string SourceRoot, string NewRoot);
+    private sealed record PreviousSteamInstall(string SourceRoot);
 
     public async Task<RegisteredServer> MigrateRegisteredAsync(ServerRegistryService registry, RegisteredServer source,
         string targetServerRoot, CancellationToken cancellationToken = default)
@@ -45,12 +45,12 @@ public sealed class SteamSavedMigrationService(AppPaths app)
         var state = ServerStatePaths.ForRegisteredServer(app, source);
         // Commit before changing the registry. If relocation fails, this record is inert at the old path.
         await new SafeFileService().WriteJsonAsync(Path.Combine(state.StateRoot, PreviousSteamInstallFile),
-            new PreviousSteamInstall(Path.GetFullPath(source.ServerRoot), Path.GetFullPath(targetServerRoot)),
+            new PreviousSteamInstall(Path.GetFullPath(source.ServerRoot)),
             cancellationToken: cancellationToken);
         return await registry.RelocateAsync(source.Id, new ServerPaths(targetServerRoot).ServerExe, cancellationToken);
     }
 
-    internal static void RequirePreviousStopped(PalContext context)
+    internal static void RequirePreviousStopped(PalContext context, Func<ServerPaths, bool>? isRunning = null)
     {
         var marker = Path.Combine(context.StatePaths.StateRoot, PreviousSteamInstallFile);
         if (!File.Exists(marker)) return;
@@ -58,11 +58,15 @@ public sealed class SteamSavedMigrationService(AppPaths app)
             throw new InvalidOperationException("旧 Steam 安装记录不完整。请核对管理器数据。");
         var prior = JsonSerializer.Deserialize<PreviousSteamInstall>(File.ReadAllBytes(marker))
             ?? throw new InvalidOperationException("旧 Steam 安装记录不完整。请核对管理器数据。");
-        if (!string.Equals(Path.TrimEndingDirectorySeparator(prior.NewRoot),
-            Path.TrimEndingDirectorySeparator(context.ServerPaths.ServerRoot), StringComparison.OrdinalIgnoreCase)) return;
-        if (!Path.IsPathFullyQualified(prior.SourceRoot))
+        if (string.IsNullOrWhiteSpace(prior.SourceRoot) || !Path.IsPathFullyQualified(prior.SourceRoot))
             throw new InvalidOperationException("旧 Steam 安装位置不完整。请核对管理器数据。");
-        if (ServerProcessService.GetSnapshot(new ServerPaths(prior.SourceRoot)).IsRunning)
+        var sourceRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(prior.SourceRoot));
+        // The marker belongs to this Server ID, not its first destination. It is
+        // inactive at the old path (including if migration could not rebind the registry).
+        if (sourceRoot.Equals(Path.TrimEndingDirectorySeparator(Path.GetFullPath(context.ServerPaths.ServerRoot)),
+            StringComparison.OrdinalIgnoreCase)) return;
+        var source = new ServerPaths(sourceRoot);
+        if (isRunning is null ? ServerProcessService.GetSnapshot(source).IsRunning : isRunning(source))
             throw new InvalidOperationException("旧 Steam 服务器仍在运行。请先保存并关闭旧副本，再启动迁移后的服务器。");
     }
 

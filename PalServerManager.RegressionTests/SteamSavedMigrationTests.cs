@@ -75,6 +75,27 @@ internal static partial class RegressionCases
         var context = PalContext.ForRegisteredServer(app, relocated);
         SteamSavedMigrationService.RequirePreviousStopped(context);
         EqualFileSnapshots(SnapshotFiles(source.SavedRoot), SnapshotFiles(context.ServerPaths.SavedRoot));
+        // Same guard on the old registration is inert, even if migration did not commit relocation.
+        SteamSavedMigrationService.RequirePreviousStopped(initialContext,
+            _ => throw new InvalidOperationException("source path must not block itself"));
+        // Preview markers used to include a destination; existing markers remain valid after a move.
+        var marker = Path.Combine(context.StatePaths.StateRoot, "PreviousSteamInstall.json");
+        await files.WriteJsonAsync(marker, new { SourceRoot = oldRoot, NewRoot = newRoot });
+        var movedRoot = Path.Combine(root, "Relocated");
+        Directory.Move(newRoot, movedRoot);
+        var moved = await registry.RelocateAsync(relocated.Id, new ServerPaths(movedRoot).ServerExe);
+        Equal(original.Id, moved.Id);
+        Equal(ServerStateKind.Ready, (await states.AssessAsync(moved)).Kind);
+        var movedContext = PalContext.ForRegisteredServer(app, moved);
+        var checkedPath = "";
+        await ThrowsAsync<InvalidOperationException>(() => Task.Run(() =>
+            SteamSavedMigrationService.RequirePreviousStopped(movedContext, paths =>
+            {
+                checkedPath = paths.ServerRoot;
+                return true;
+            })));
+        Equal(oldRoot, checkedPath);
+        SteamSavedMigrationService.RequirePreviousStopped(movedContext, _ => false);
         EqualFileSnapshots(sourceBefore, SnapshotFiles(oldRoot));
     });
 }
