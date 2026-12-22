@@ -99,7 +99,7 @@ sealed record TestEnvironment(PalContext Context, SafeFileService Files, Logging
 {
     public BackupService Backups => new(Context, Processes, Slots, WorldSettings, Files, Log);
     public WorldIdentityAuditService Identity => new(Context, Slots, WorldSettings);
-    public ServerManagerService Manager(HttpClient http) => new(Context, Processes, new PalRestApiService(Context, http),
+    public ServerManagerService Manager(HttpClient http) => new(Context, Processes, new PalRestApiService(Context, http, (_, _) => { }),
         Slots, WorldSettings, new KeepAwakeService(Context, Processes, Log), Backups, Identity,
         new WorldOptionService(Slots, Log), new PalServerBuildService(Context, Files),
         new OperationJournalService(Context, Files), Files, new RejectPower(), Log);

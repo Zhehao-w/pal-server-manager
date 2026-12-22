@@ -55,15 +55,25 @@ public static class WorldSettingsEditorDialog
             TextWrapping = TextWrapping.Wrap,
             FontSize = 12
         });
-        body.Children.Add(header);
+        var items = new List<(WorldSettingDefinition Definition, StackPanel Section, Grid Row, Button Reset)>();
+        var search = new TextBox { PlaceholderText = "搜索设置名称或 INI 键", HorizontalAlignment = HorizontalAlignment.Stretch };
+        var filter = new ComboBox { PlaceholderText = "分类", MinWidth = 120 };
+        filter.Items.Add("全部分类");
+        filter.SelectedIndex = 0;
+        var changedOnly = new CheckBox { Content = "仅看修改" };
+        var counter = new TextBlock { VerticalAlignment = VerticalAlignment.Center };
+        var toolbar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
+        toolbar.Children.Add(filter);
+        toolbar.Children.Add(changedOnly);
+        toolbar.Children.Add(counter);
 
         foreach (var category in WorldSettingsService.ProfileDefinitions.Select(item => item.Category).Distinct())
         {
             var definitions = WorldSettingsService.ProfileDefinitions.Where(item => item.Category == category).ToArray();
-            body.Children.Add(BuildCategory(category, definitions, values, controls));
+            body.Children.Add(BuildCategory(category, definitions, values, controls, items));
         }
         if (includeGlobalSettings)
-            body.Children.Add(BuildCategory("服务器（全局共享）", WorldSettingsService.GlobalDefinitions, globals, controls,
+            body.Children.Add(BuildCategory("服务器（全局共享）", WorldSettingsService.GlobalDefinitions, globals, controls, items,
                 "这些值由所有存档共享；管理器不会把它们写入任何存档 profile。AdminPassword、REST、端口和 RCON 不在此处管理。"));
 
         var utility = new Grid { ColumnSpacing = 8, Margin = new Thickness(0, 2, 0, 0) };
@@ -77,7 +87,57 @@ public static class WorldSettingsEditorDialog
         utility.Children.Add(defaultsButton);
         utility.Children.Add(importButton);
         utility.Children.Add(status);
-        body.Children.Add(utility);
+        var baseline = new Dictionary<string, string>();
+        string Value(WorldSettingDefinition definition)
+        {
+            try { return ReadControls([definition], controls)[definition.Key]; }
+            catch (InvalidOperationException) { return "\0"; }
+        }
+        void Refresh()
+        {
+            var changed = 0;
+            var shown = 0;
+            foreach (var group in items.GroupBy(item => item.Section))
+            {
+                var any = false;
+                foreach (var (def, _, row, _) in group)
+                {
+                    var dirty = Value(def) != baseline[def.Key];
+                    if (dirty) changed++;
+                    var visible = (filter.SelectedIndex == 0 || (string?)filter.SelectedItem == def.Category)
+                        && (changedOnly.IsChecked != true || dirty)
+                        && $"{def.Key} {def.Label} {def.Description}".Contains(search.Text.Trim(), StringComparison.OrdinalIgnoreCase);
+                    row.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+                    any |= visible;
+                    if (visible) shown++;
+                }
+                group.Key.Visibility = any ? Visibility.Visible : Visibility.Collapsed;
+            }
+            counter.Text = $"显示 {shown} · 已改 {changed}";
+        }
+        foreach (var (def, _, _, reset) in items)
+        {
+            baseline[def.Key] = Value(def);
+            if (!filter.Items.Contains(def.Category)) filter.Items.Add(def.Category);
+            reset.Click += async (_, _) =>
+            {
+                try { PopulateControls([def], await service.GetDefaultValuesAsync(), controls); }
+                catch (Exception ex) { status.Text = ex.Message; }
+            };
+            switch (controls[def.Key])
+            {
+                case NumberBox n: n.ValueChanged += (_, _) => Refresh(); break;
+                case TextBox t: t.TextChanged += (_, _) => Refresh(); break;
+                case PasswordBox p: p.PasswordChanged += (_, _) => Refresh(); break;
+                case ToggleSwitch s: s.Toggled += (_, _) => Refresh(); break;
+                case ComboBox c: c.SelectionChanged += (_, _) => Refresh(); break;
+            }
+        }
+        search.TextChanged += (_, _) => Refresh();
+        filter.SelectionChanged += (_, _) => Refresh();
+        changedOnly.Checked += (_, _) => Refresh();
+        changedOnly.Unchecked += (_, _) => Refresh();
+        Refresh();
 
         defaultsButton.Click += async (_, _) =>
         {
@@ -104,17 +164,22 @@ public static class WorldSettingsEditorDialog
         {
             Content = body,
             MaxWidth = Math.Clamp(xamlRoot.Size.Width - 96, 280, 840),
-            MaxHeight = Math.Clamp(xamlRoot.Size.Height - 190, 160, 640),
+            MaxHeight = Math.Clamp(xamlRoot.Size.Height - 412, 112, 600),
             Padding = new Thickness(0),
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled
         };
+        var layout = new StackPanel { Spacing = 8 };
+        layout.Children.Add(search);
+        layout.Children.Add(toolbar);
+        layout.Children.Add(scroll);
+        layout.Children.Add(utility);
         var dialog = new ContentDialog
         {
             XamlRoot = xamlRoot,
-            Title = "世界设置",
-            Content = scroll,
+            Title = header,
+            Content = layout,
             PrimaryButtonText = session.IsDraft ? "采用此设置" : "保存设置",
             CloseButtonText = "取消",
             DefaultButton = ContentDialogButton.Primary,
@@ -151,6 +216,7 @@ public static class WorldSettingsEditorDialog
         IReadOnlyList<WorldSettingDefinition> definitions,
         IReadOnlyDictionary<string, string> values,
         IDictionary<string, Control> controls,
+        List<(WorldSettingDefinition, StackPanel, Grid, Button)> items,
         string? note = null)
     {
         var section = new StackPanel { Spacing = 7 };
@@ -179,22 +245,30 @@ public static class WorldSettingsEditorDialog
         for (var index = 0; index < definitions.Count; index++)
         {
             var definition = definitions[index];
-            var row = new Grid { MinHeight = 64, ColumnSpacing = 20, Padding = new Thickness(16, 8, 16, 8) };
+            var row = new Grid { MinHeight = 64, ColumnSpacing = 8, Padding = new Thickness(16, 8, 16, 8) };
             ToolTipService.SetToolTip(row, $"INI: {definition.Key}\n{definition.Description}");
             row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(236) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.85, GridUnitType.Star) });
+            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+            var reset = new Button { Content = "↺", Visibility = definition.IsGlobal ? Visibility.Collapsed : Visibility.Visible };
+            ToolTipService.SetToolTip(reset, "恢复此项的游戏默认值");
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(reset, $"重置{definition.Label}");
+            Grid.SetColumn(reset, 2);
+            row.Children.Add(reset);
+            items.Add((definition, section, row, reset));
             var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 2 };
             text.Children.Add(new TextBlock { Text = definition.Label, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
             text.Children.Add(new TextBlock { Text = definition.Description, Foreground = Brush("PalMutedTextBrush"), FontSize = 12, TextWrapping = TextWrapping.Wrap });
             var control = CreateControl(definition, values.TryGetValue(definition.Key, out var value) ? value : "");
+            if (definition.Kind is WorldSettingKind.Number or WorldSettingKind.Integer)
+                text.Children.Add(new TextBlock { Text = $"{definition.Minimum:g} – {definition.Maximum:g}", FontSize = 11, Foreground = Brush("PalMutedTextBrush") });
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(control, definition.Label);
             control.MinHeight = 32;
             control.VerticalAlignment = VerticalAlignment.Center;
             Grid.SetColumn(control, 1);
             row.Children.Add(text);
             row.Children.Add(control);
             rows.Children.Add(row);
-            if (index < definitions.Count - 1)
-                rows.Children.Add(new Border { Height = 1, Background = Brush("PalBorderBrush"), Margin = new Thickness(16, 0, 16, 0), Opacity = 0.45 });
             controls[definition.Key] = control;
         }
 

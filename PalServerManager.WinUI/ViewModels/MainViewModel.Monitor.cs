@@ -132,12 +132,17 @@ public partial class MainViewModel
     {
         try
         {
-            var info = await _rest.GetInfoAsync(cancellationToken);
+            var registry = _registry ?? throw new InvalidOperationException("请先载入存档。");
+            var info = await _rest.RequireWorldAsync(_slots.GetSlot(registry, registry.ActiveSlotId).WorldGuid, cancellationToken);
             ServerIdentity = $"{info.ServerName} · {info.Version}";
-            if (!string.IsNullOrWhiteSpace(info.WorldGuid)) WorldUid = info.WorldGuid;
             MarkRestSuccess(RestEndpoint.Info);
         }
-        catch (Exception exception) when (exception is not OperationCanceledException) { MarkRestFailure(RestEndpoint.Info, exception); }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            _shutdown.ResetIdle();
+            MarkRestFailure(RestEndpoint.Info, exception);
+            if (exception is InvalidOperationException or IOException) ShowError(exception.Message);
+        }
         finally { _nextInfo = DateTimeOffset.Now.AddSeconds(60); }
     }
 

@@ -38,6 +38,12 @@ internal static partial class RegressionCases
             "AppState" { "appid" "2394010" "StateFlags" "4" "buildid" "12345" }
             """);
         Equal("12345", provider.InspectInstallation(server).BuildId);
+        var context = PalContext.ForRegisteredServer(new AppPaths(root, Path.Combine(root, "State")), RegisteredServer.Create("synthetic", server));
+        var builds = new PalServerBuildService(context, new SafeFileService());
+        var initial = await builds.GetCurrentBuildAsync();
+        var manifest = Path.Combine(manifestDir, "appmanifest_2394010.acf");
+        await File.WriteAllTextAsync(manifest, (await File.ReadAllTextAsync(manifest)).Replace("12345", "12346"));
+        True(initial != await builds.GetCurrentBuildAsync(), "SteamCMD content-only update missed");
         True((await provider.CheckForUpdateAsync(command, server)).UpdateAvailable is null, "missing SteamCMD reported a known update");
     });
     internal static Task SteamCmdInstallLifecycleAsync() => InTempAsync(async root =>

@@ -182,27 +182,31 @@ public sealed partial class SaveSlotService(PalContext context, ServerProcessSer
     internal static async Task<string> ReadWorldGuidAsync(ServerPaths paths, CancellationToken cancellationToken)
     {
         var content = await File.ReadAllTextAsync(paths.UserSettingsPath, cancellationToken);
+        return ValidateWorldGuid(UniqueEntry(content).Value.Trim());
+    }
+
+    private static Group UniqueEntry(string content)
+    {
         var match = DedicatedServerNameRegex().Match(content);
         if (!match.Success || match.NextMatch().Success)
             throw new InvalidOperationException("GameUserSettings.ini 中 DedicatedServerName 缺失或重复。");
-        return match.Groups[1].Value.Trim().ToUpperInvariant();
+        return match.Groups[1];
     }
 
-    public async Task SetWorldGuidAsync(string worldGuid, CancellationToken cancellationToken = default)
-    {
-        var normalized = ValidateWorldGuid(worldGuid);
-        var content = await File.ReadAllTextAsync(context.ServerPaths.UserSettingsPath, cancellationToken);
-        if (!DedicatedServerNameRegex().IsMatch(content)) throw new InvalidOperationException("GameUserSettings.ini 中缺少 DedicatedServerName。 ");
-        var updated = DedicatedServerNameRegex().Replace(content, $"DedicatedServerName={normalized}", 1);
-        await files.WriteTextAsync(context.ServerPaths.UserSettingsPath, updated, new UTF8Encoding(false), keepPrevious: true, cancellationToken);
-    }
+    public Task SetWorldGuidAsync(string worldGuid, CancellationToken cancellationToken = default) =>
+        WriteGuidAsync(ValidateWorldGuid(worldGuid), cancellationToken);
 
-    public async Task ClearWorldGuidForGenerationAsync(CancellationToken cancellationToken = default)
+    public Task ClearWorldGuidForGenerationAsync(CancellationToken cancellationToken = default) =>
+        WriteGuidAsync("", cancellationToken);
+
+    private async Task WriteGuidAsync(string value, CancellationToken ct)
     {
-        var content = await File.ReadAllTextAsync(context.ServerPaths.UserSettingsPath, cancellationToken);
-        if (!DedicatedServerNameRegex().IsMatch(content)) throw new InvalidOperationException("GameUserSettings.ini 中缺少 DedicatedServerName。");
-        var updated = DedicatedServerNameRegex().Replace(content, "DedicatedServerName=", 1);
-        await files.WriteTextAsync(context.ServerPaths.UserSettingsPath, updated, new UTF8Encoding(false), keepPrevious: true, cancellationToken: cancellationToken);
+        var path = context.ServerPaths.UserSettingsPath;
+        var content = await File.ReadAllTextAsync(path, ct);
+        var entry = UniqueEntry(content);
+        if (value.Length == 0 || entry.Length > 0) ValidateWorldGuid(entry.Value.Trim());
+        var updated = content.Remove(entry.Index, entry.Length).Insert(entry.Index, value);
+        await files.WriteTextAsync(path, updated, new UTF8Encoding(false), keepPrevious: true, cancellationToken: ct);
     }
 
     public string DiscoverActiveWorldGuid()
@@ -287,6 +291,6 @@ public sealed partial class SaveSlotService(PalContext context, ServerProcessSer
     }
 
     [GeneratedRegex("^[0-9A-Fa-f]{32}$", RegexOptions.CultureInvariant)] private static partial Regex WorldGuidRegex();
-    [GeneratedRegex("(?m)^DedicatedServerName=([^\\r\\n]+)", RegexOptions.CultureInvariant)] private static partial Regex DedicatedServerNameRegex();
+    [GeneratedRegex("(?im)^[ \\t]*DedicatedServerName[ \\t]*=([^\\r\\n]*)", RegexOptions.CultureInvariant)] private static partial Regex DedicatedServerNameRegex();
     [GeneratedRegex("\\s+", RegexOptions.CultureInvariant)] private static partial Regex WhitespaceRegex();
 }

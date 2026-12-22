@@ -8,6 +8,27 @@ namespace HaoHaoTianTian.PalHR.Services;
 
 public sealed class PalRestApiService(PalContext context, HttpClient httpClient)
 {
+    private readonly Action<ServerPaths, int> _checkOwner = RestListener.RequireOwner;
+
+    internal PalRestApiService(PalContext context, HttpClient http, Action<ServerPaths, int> checkOwner)
+        : this(context, http) => _checkOwner = checkOwner;
+
+    public async Task<ServerInfo> RequireWorldAsync(string expected, CancellationToken ct)
+    {
+        var info = await GetInfoAsync(ct);
+        if (!Guid.TryParseExact(expected, "N", out _) || !string.Equals(expected, info.WorldGuid, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("REST 世界 UID 与当前存档不一致，请检查服务器和 REST 端口。");
+        return info;
+    }
+
+    internal async Task SaveFirstWorldAsync(SaveSlotService slots, string uid, CancellationToken ct)
+    {
+        await RequireWorldAsync(uid, ct);
+        await SaveAsync(ct);
+        await slots.WaitForActiveWorldSaveAsync(uid, TimeSpan.FromSeconds(60), ct);
+        await RequireWorldAsync(uid, ct);
+    }
+
     private DateTime _configurationWriteTimeUtc;
     private RestConfiguration? _configuration;
 
@@ -78,6 +99,7 @@ public sealed class PalRestApiService(PalContext context, HttpClient httpClient)
     private async Task<JsonDocument> SendAsync(HttpMethod method, string endpoint, object? body, TimeSpan timeout, CancellationToken cancellationToken, bool allowEmptyResponse = false)
     {
         var configuration = await GetConfigurationAsync(cancellationToken);
+        await Task.Run(() => _checkOwner(context.ServerPaths, configuration.Port), cancellationToken);
         using var request = new HttpRequestMessage(method, $"http://127.0.0.1:{configuration.Port}/v1/api/{endpoint.TrimStart('/')}");
         var token = Convert.ToBase64String(Encoding.UTF8.GetBytes($"admin:{configuration.Password}"));
         request.Headers.Authorization = new AuthenticationHeaderValue("Basic", token);

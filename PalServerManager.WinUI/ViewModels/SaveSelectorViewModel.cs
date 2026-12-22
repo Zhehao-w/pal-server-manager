@@ -72,7 +72,7 @@ public partial class SaveSelectorViewModel(SaveSlotService slots, BackupService 
         IsBusy = true;
         try
         {
-            var snapshot = await deletion.DeleteAsync(selected.Id);
+            var snapshot = await Task.Run(() => deletion.DeleteAsync(selected.Id));
             await ReloadAsync();
             Feedback = $"存档 {selected.Id} 已删除，保护快照保留：{snapshot}";
         }
@@ -91,7 +91,7 @@ public partial class SaveSelectorViewModel(SaveSlotService slots, BackupService 
             var session = await worldSettings.LoadEditorSessionAsync(slot);
             var result = await EditWorldSettingsAsync(session);
             if (result is null) return;
-            await worldSettings.SaveEditorResultAsync(slot, result);
+            await worldSettings.SaveEditorResultAsync(slot, session, result);
             Feedback = "世界设置已保存，将在此存档下次启动时生效。";
         }
         catch (Exception exception) { Feedback = $"世界设置操作失败：{exception.Message}"; }

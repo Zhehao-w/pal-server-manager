@@ -259,6 +259,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private async Task EditWorldSettingsAsync()
     {
         if (IsBusy || _registry is null || ShowWorldSettingsEditorAsync is null) return;
+        IsBusy = true;
         try
         {
             var slot = _slots.GetSlot(_registry, _registry.ActiveSlotId);
@@ -266,11 +267,18 @@ public partial class MainViewModel : ObservableObject, IDisposable
             var result = await ShowWorldSettingsEditorAsync(session, IsServerRunning);
             if (result is null) return;
             if (result.RestartRequested && IsServerRunning &&
-                !await Confirm("保存世界设置并重启", $"将先保存当前存档 {ActiveSave}，全服广播后正常关服，再应用新设置并启动。\n\n当前在线玩家：{PlayerCount}\n\n继续吗？")) return;
-            await _worldSettings.SaveEditorResultAsync(slot, result, _lifetime.Token);
+                (ConfirmAsync is null || !await ConfirmAsync("保存世界设置并重启", $"将先保存当前存档 {ActiveSave}，全服广播后正常关服，再应用新设置并启动。\n\n当前在线玩家：{PlayerCount}\n\n继续吗？"))) return;
+            await _manager.RunExclusiveAsync("保存世界设置", async ct =>
+            {
+                var current = await _slots.LoadAsync(ct);
+                if (current.ActiveSlotId != slot.Id || _slots.GetSlot(current, slot.Id).WorldGuid != slot.WorldGuid)
+                    throw new InvalidOperationException("活动世界已改变，请刷新。");
+                await _worldSettings.SaveEditorResultAsync(slot, session, result, ct);
+            }, _lifetime.Token);
             if (result.RestartRequested && IsServerRunning)
             {
                 ClearSchedule();
+                IsBusy = false;
                 await RunOperationAsync("应用世界设置并重启服务器", token => _manager.RestartAsync(token));
             }
             else
@@ -281,6 +289,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
             }
         }
         catch (Exception exception) { ShowError($"世界设置操作失败：{exception.Message}"); }
+        finally { IsBusy = false; }
     }
 
     private async Task<bool> RunOperationAsync(string description, Func<CancellationToken, Task> operation, bool refreshAfterOperation = true)

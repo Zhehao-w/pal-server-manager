@@ -49,16 +49,10 @@ public static class SteamWorldInitializer
             ServerInfo info;
             try { info = await rest.GetInfoAsync(ct); }
             catch (Exception error) when (error is HttpRequestException or TimeoutException or IOException) { continue; }
-            if (!Guid.TryParseExact(info.WorldGuid, "N", out _) || !Directory.Exists(Path.Combine(paths.ActivePath, info.WorldGuid)))
-                continue;
-            var world = new WorldDiscoveryService(paths);
+            if (!Guid.TryParseExact(info.WorldGuid, "N", out _)) continue;
             progress.Report("正在保存首个世界并核对世界 UID…");
-            await rest.SaveAsync(ct);
-            while (DateTime.UtcNow < end && !File.Exists(Path.Combine(paths.ActivePath, info.WorldGuid, "Level.sav")))
-                await Task.Delay(1000, ct);
-            if (!string.Equals(world.DiscoverActive()?.WorldUid, info.WorldGuid, StringComparison.OrdinalIgnoreCase) ||
-                !string.Equals((await rest.GetInfoAsync(ct)).WorldGuid, info.WorldGuid, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("无法确认首个世界的身份，未发送关服指令。");
+            var slots = new SaveSlotService(context, processes, new LoggingService(context), new SafeFileService());
+            await rest.SaveFirstWorldAsync(slots, info.WorldGuid, ct);
             progress.Report("已保存，等待正常关服…");
             await rest.ShutdownAsync(5, "Initial world saved.", ct);
             await processes.WaitForExitAsync(TimeSpan.FromMinutes(2), ct);

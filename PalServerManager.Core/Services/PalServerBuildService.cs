@@ -1,11 +1,10 @@
 using System.Security.Cryptography;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using HaoHaoTianTian.PalHR.Models;
 
 namespace HaoHaoTianTian.PalHR.Services;
 
-public sealed partial class PalServerBuildService(PalContext context, SafeFileService files)
+public sealed class PalServerBuildService(PalContext context, SafeFileService files)
 {
     public async Task<string> GetCurrentBuildAsync(CancellationToken cancellationToken = default)
     {
@@ -13,15 +12,10 @@ public sealed partial class PalServerBuildService(PalContext context, SafeFileSe
         if (!File.Exists(paths.ServerExe)) throw new FileNotFoundException("找不到 PalServer.exe。", paths.ServerExe);
         var parts = new List<string>();
         var parent = Directory.GetParent(paths.ServerRoot);
-        if (parent?.Name.Equals("common", StringComparison.OrdinalIgnoreCase) == true && parent.Parent is { } steamApps)
-        {
-            var manifest = Path.Combine(steamApps.FullName, "appmanifest_2394010.acf");
-            if (File.Exists(manifest))
-            {
-                var match = BuildIdRegex().Match(await File.ReadAllTextAsync(manifest, cancellationToken));
-                if (match.Success) parts.Add("steam:" + match.Groups[1].Value);
-            }
-        }
+        var apps = parent?.Name.Equals("common", StringComparison.OrdinalIgnoreCase) == true && parent.Parent is { } steamApps
+            ? steamApps.FullName : Path.Combine(paths.ServerRoot, "steamapps");
+        var manifest = Path.Combine(apps, $"appmanifest_{SteamCmdProvider.AppId}.acf");
+        if (File.Exists(manifest)) parts.Add("steam:" + SteamCmdProvider.ReadManifest(manifest));
 
         // SteamCMD and copied installations may have no manifest. The launcher
         // can stay unchanged across updates to the actual game binaries.
@@ -70,5 +64,4 @@ public sealed partial class PalServerBuildService(PalContext context, SafeFileSe
         await files.WriteJsonAsync(context.StatePaths.BuildStatePath, state, keepPrevious: true, cancellationToken: cancellationToken);
     }
 
-    [GeneratedRegex("\"buildid\"\\s+\"(\\d+)\"", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)] private static partial Regex BuildIdRegex();
 }

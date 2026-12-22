@@ -155,7 +155,7 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
         var worldPath = Path.Combine(slots.GetSlotPath(registry, slotId), slot.WorldGuid);
         var root = PathSafety.RequireInside(context.StatePaths.BackupRoot, context.StatePaths.WorldBackupRoot(slot.WorldGuid));
         var name = $"pre-update-{DateTime.Now:yyyyMMdd-HHmmss-fff}";
-        var destination = await CreateVerifiedSnapshotAsync(registry, slotId, worldPath, root, name, "pre-update", buildId, cancellationToken);
+        var destination = await Task.Run(() => CreateVerifiedSnapshotAsync(registry, slotId, worldPath, root, name, "pre-update", buildId, cancellationToken), cancellationToken);
         var size = Directory.EnumerateFiles(destination, "*", SearchOption.AllDirectories).Sum(path => new FileInfo(path).Length) / (1024d * 1024d);
         var count = CountPlayerSaves(destination);
         await log.WriteAsync($"Created pre-update snapshot for save {slot.Id}, world {slot.WorldGuid}, build {buildId}: {destination}", cancellationToken);

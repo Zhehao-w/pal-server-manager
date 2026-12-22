@@ -17,6 +17,7 @@ public sealed class SteamCmdProvider
     private const string PendingName = ".pal-manager-steamcmd.pending";
     private const string ManagedName = ".pal-manager-steamcmd";
     private static readonly HttpClient Download = new() { Timeout = TimeSpan.FromMinutes(2) };
+    private static int? _unconfirmedPid;
     private static readonly SemaphoreSlim Operations = new(1, 1);
     private readonly SafeFileService _files = new();
     private readonly Func<string, IEnumerable<string>, TimeSpan, CancellationToken, Task<string>> _run;
@@ -210,7 +211,11 @@ public sealed class SteamCmdProvider
         if (!File.Exists(paths.ServerExe) ||
             (!File.Exists(paths.ShippingExe) && !File.Exists(paths.ShippingCmdExe)))
             throw new InvalidOperationException("未找到完整的 PalServer 安装。");
-        var manifest = Path.Combine(root, "steamapps", $"appmanifest_{AppId}.acf");
+        return new(paths.ServerExe, ReadManifest(Path.Combine(root, "steamapps", $"appmanifest_{AppId}.acf")));
+    }
+
+    internal static string ReadManifest(string manifest)
+    {
         if (!File.Exists(manifest) || new FileInfo(manifest).Length > 1024 * 1024)
             throw new InvalidOperationException("SteamCMD 未写入有效的安装清单。");
         var app = ParseVdf(File.ReadAllText(manifest)).GetValueOrDefault("AppState") as Dictionary<string, object>;
@@ -219,7 +224,7 @@ public sealed class SteamCmdProvider
         if (app?.GetValueOrDefault("appid") as string != AppId ||
             !int.TryParse(flags, out var state) || state != 4 || !ulong.TryParse(build, out var id) || id == 0)
             throw new InvalidOperationException("SteamCMD 没有确认 PalServer 已完整安装。");
-        return new(paths.ServerExe, build!);
+        return build!;
     }
 
     public async Task<SteamCmdInstallation> InstallOrUpdatePalServerAsync(string steamCmdRoot, string serverRoot, CancellationToken ct = default, string? expectedBuild = null, IProgress<string>? progress = null)
@@ -339,6 +344,16 @@ public sealed class SteamCmdProvider
         var settings = new ProcessStartInfo(Exe(cmd)) { WorkingDirectory = cmd, UseShellExecute = false,
             RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
         foreach (var arg in args) settings.ArgumentList.Add(arg);
+        if (_unconfirmedPid is { } pid)
+        {
+            try
+            {
+                using var previous = Process.GetProcessById(pid);
+                if (!previous.HasExited) throw new IOException($"SteamCMD 进程 {pid} 尚未退出。");
+            }
+            catch (ArgumentException) { }
+            _unconfirmedPid = null;
+        }
         using var process = Process.Start(settings) ?? throw new InvalidOperationException("无法启动 SteamCMD。");
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(timeout);
@@ -356,6 +371,13 @@ public sealed class SteamCmdProvider
         {
             try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
             catch (InvalidOperationException) { } catch (System.ComponentModel.Win32Exception) { }
+            using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            try { await process.WaitForExitAsync(stop.Token); }
+            catch (OperationCanceledException)
+            {
+                _unconfirmedPid = process.Id;
+                throw new IOException($"SteamCMD 进程 {process.Id} 尚未退出，请检查进程后重试。");
+            }
             try { await Task.WhenAll(stdout, stderr); } catch (OperationCanceledException) { }
             ct.ThrowIfCancellationRequested();
             throw new TimeoutException("SteamCMD 等待超时。");

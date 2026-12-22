@@ -11,7 +11,7 @@ public partial class App : Application
 {
     public const string ProductName = "PalServerManager";
     public const string Version = ManagerProduct.Version;
-    private static readonly HttpClient HttpClient = new();
+    private static readonly HttpClient HttpClient = new(new HttpClientHandler { UseProxy = false, AllowAutoRedirect = false });
     private readonly Mutex _singleInstance;
     private readonly bool _isPrimary;
 

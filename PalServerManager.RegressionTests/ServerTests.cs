@@ -51,7 +51,7 @@ internal static partial class RegressionCases
         await File.WriteAllTextAsync(paths.ServerPaths.SettingsPath, """OptionSettings=(ServerName="Test, 1.1",RESTAPIEnabled = True,AdminPassword="fake",RESTAPIPort=8212)""");
         var handler = new SyntheticRest();
         using var http = new HttpClient(handler);
-        var rest = new PalRestApiService(paths, http);
+        var rest = new PalRestApiService(paths, http, (_, _) => { });
         Equal("Test, 1.1", await rest.GetConfiguredServerNameAsync());
         foreach (var invalid in new[] { "{}", """{"players":null}""", """{"players":{}}""", "[]" })
         {
@@ -66,6 +66,11 @@ internal static partial class RegressionCases
         await ThrowsAsync<TimeoutException>(() => rest.GetInfoAsync());
         handler.Payload = """{"version":"v1.1.0","servername":"test","worldguid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}""";
         Equal("v1.1.0", (await rest.GetInfoAsync()).Version);
+        await ThrowsAsync<InvalidOperationException>(() => rest.RequireWorldAsync(new string('B', 32), default));
+        RestListener.RequireUniqueOwner([42], [42, 43]);
+        foreach (int[] owners in new int[][] { [], [41], [41, 42] })
+            await ThrowsAsync<IOException>(() => new PalRestApiService(paths, http,
+                (_, _) => RestListener.RequireUniqueOwner(owners, [42])).GetInfoAsync());
         await ThrowsAsync<OperationCanceledException>(() => rest.GetInfoAsync(new CancellationToken(true)));
     });
 
@@ -132,7 +137,7 @@ internal static partial class RegressionCases
         True(ready.ConnectionStatus.Contains("尚未验证", StringComparison.Ordinal), "static check implied a live connection");
         var handler = new SyntheticRest { Payload = $$"""{"worldguid":"{{fixture.Registry.Slots[0].WorldGuid}}"}""" };
         using var restHttp = new HttpClient(handler);
-        var rest = new PalRestApiService(env.Context, restHttp);
+        var rest = new PalRestApiService(env.Context, restHttp, (_, _) => { });
         var verified = await ServerConfigurationService.VerifyRunningAsync(ready, rest, fixture.Registry.Slots[0].WorldGuid, default);
         True(verified.ConnectionStatus.StartsWith("已验证", StringComparison.Ordinal), "valid REST was not verified");
         var mismatch = await ServerConfigurationService.VerifyRunningAsync(ready, rest, new string('F', 32), default);
@@ -177,8 +182,21 @@ internal static partial class RegressionCases
         await ThrowsAsync<InvalidOperationException>(() => manager.RepairConfigurationAsync(ready, 9003, ""));
         Equal(content, await File.ReadAllTextAsync(paths.SettingsPath));
         var current = await manager.CheckStartupConfigurationAsync();
+        var slot = fixture.Registry.Slots[0];
+        var editor = fixture.Env.WorldSettings;
+        await File.WriteAllTextAsync(paths.SettingsPath, WorldSection +
+            """OptionSettings=(ServerName="Local",ServerDescription="",ServerPassword="",ServerPlayerMaxNum=8,CrossplayPlatforms=(Steam),bIsShowJoinLeftMessage=True,bAllowClientMod=False,bIsUseBackupSaveData=True)""");
+        var session = await editor.LoadEditorSessionAsync(slot);
+        await File.AppendAllTextAsync(paths.SettingsPath, "\r\n; external edit");
+        await ThrowsAsync<InvalidOperationException>(() => editor.SaveEditorResultAsync(slot, session,
+            new WorldSettingsEditorResult(session.ProfileValues, session.GlobalValues, false)));
+        True((await File.ReadAllTextAsync(paths.SettingsPath)).EndsWith("; external edit"), "external edit lost");
+        await File.WriteAllTextAsync(paths.SettingsPath, content);
         await File.WriteAllTextAsync(paths.UserSettingsPath, "DedicatedServerName=" + new string('F', 32));
         var mismatch = await manager.CheckStartupConfigurationAsync();
+        await File.AppendAllTextAsync(paths.UserSettingsPath, "\r\nDedicatedServerName=");
+        await ThrowsAsync<InvalidOperationException>(() => fixture.Env.Slots.GetWorldGuidAsync());
+        await ThrowsAsync<InvalidOperationException>(() => fixture.Env.Slots.SetWorldGuidAsync(new string('A', 32)));
         True(!(await ServerConfigurationService.InspectSetupAsync(paths)).CanRepair, "setup ignored conflicting world");
         True(!mismatch.Passed && !mismatch.CanRepair, "offline UID conflict ignored");
         await ThrowsAsync<InvalidOperationException>(() => manager.RepairConfigurationAsync(current, 9003, ""));

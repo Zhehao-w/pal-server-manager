@@ -94,28 +94,9 @@ public sealed class PalWorldIniDocument
 
     public string Render() => _prefix + string.Join(',', _entries.Select(entry => entry.Original ?? $"{entry.Key}={entry.Value}")) + _suffix;
 
-    public async Task WriteAtomicAsync(string path, CancellationToken cancellationToken = default)
-    {
-        var parent = Path.GetDirectoryName(path) ?? throw new InvalidOperationException("配置文件路径无效。 ");
-        Directory.CreateDirectory(parent);
-        var temporary = Path.Combine(parent, $".{Path.GetFileName(path)}.tmp-{Environment.ProcessId}-{Guid.NewGuid():N}");
-        try
-        {
-            var bytes = new UTF8Encoding(false).GetBytes(Render());
-            await using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None, 4096,
-                             FileOptions.Asynchronous | FileOptions.WriteThrough))
-            {
-                await stream.WriteAsync(bytes, cancellationToken);
-                await stream.FlushAsync(cancellationToken);
-                stream.Flush(true);
-            }
-            File.Move(temporary, path, true);
-        }
-        finally
-        {
-            if (File.Exists(temporary)) File.Delete(temporary);
-        }
-    }
+    public Task WriteAtomicAsync(string path, CancellationToken cancellationToken = default, Action? beforeCommit = null) =>
+        new SafeFileService().WriteBytesAsync(path, Encoding.UTF8.GetBytes(Render()),
+            cancellationToken: cancellationToken, beforeCommit: beforeCommit);
 
     public static string Quote(string value) => $"\"{value.Replace("\\", "\\\\").Replace("\"", "\\\"")}\"";
 

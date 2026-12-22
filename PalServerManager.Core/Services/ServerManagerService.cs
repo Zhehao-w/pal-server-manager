@@ -51,7 +51,7 @@ public sealed class ServerManagerService(
         }, ct);
 
     public Task SaveAsync(CancellationToken ct = default) => RunExclusiveAsync("保存世界", async token =>
-    { RequireRunning(); await rest.SaveAsync(token); await log.WriteAsync("World save completed.", token); }, ct);
+    { await RequireManagedServerAsync(token); await rest.SaveAsync(token); await log.WriteAsync("World save completed.", token); }, ct);
 
     public Task SaveAndStopAsync(bool powerOff, CancellationToken ct = default) => RunExclusiveAsync("保存并关服", async token =>
     {
@@ -272,7 +272,12 @@ public sealed class ServerManagerService(
     private async Task<bool> SaveAndStopCoreAsync(CancellationToken ct, string message = "Server maintenance: shutting down in 10 seconds.")
     {
         if (!processes.GetSnapshot().IsRunning) return false;
-        await rest.SaveAsync(ct); await rest.ShutdownAsync(10, message, ct); await processes.WaitForExitAsync(TimeSpan.FromMinutes(3), ct); return true;
+        var uid = await RequireManagedServerAsync(ct);
+        await rest.SaveAsync(ct);
+        await rest.RequireWorldAsync(uid, ct);
+        await rest.ShutdownAsync(10, message, ct);
+        await processes.WaitForExitAsync(TimeSpan.FromMinutes(3), ct);
+        return true;
     }
 
     private async Task<ServerInfo> WaitForRestReadyAsync(TimeSpan timeout, CancellationToken ct)
@@ -335,8 +340,7 @@ public sealed class ServerManagerService(
             if (registry.Slots.Any(slot => string.Equals(slot.WorldGuid, expectedUid, StringComparison.OrdinalIgnoreCase)))
                 throw new InvalidOperationException($"PalServer 生成了已登记的重复世界 UID {expectedUid}，已拒绝注册新存档。");
             // REST can become ready before PalServer writes the first world save to disk.
-            await rest.SaveAsync(ct);
-            await slots.WaitForActiveWorldSaveAsync(expectedUid, TimeSpan.FromSeconds(60), ct);
+            await rest.SaveFirstWorldAsync(slots, expectedUid, ct);
             var generatedUid = slots.DiscoverActiveWorldGuid();
             if (!string.Equals(info.WorldGuid, generatedUid, StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException($"新世界的 REST UID {info.WorldGuid} 与磁盘 UID {generatedUid} 不一致。");
             await worldSettings.CommitNewWorldProfileAsync(newId, generatedUid, validatedTag, values, ct);
@@ -437,5 +441,19 @@ public sealed class ServerManagerService(
         }
         catch (Exception e) { errors.Add(e); }
     }
-    private void RequireRunning() { if (!processes.GetSnapshot().IsRunning) throw new InvalidOperationException("PalServer 当前没有运行。"); }
+    private async Task<string> RequireManagedServerAsync(CancellationToken ct)
+    {
+        var registry = await slots.LoadAsync(ct);
+        var uid = slots.GetSlot(registry, registry.ActiveSlotId).WorldGuid;
+        if (!string.Equals(uid, await slots.GetWorldGuidAsync(ct), StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("当前存档与服务器配置不一致，操作已取消。");
+        await rest.RequireWorldAsync(uid, ct);
+        return uid;
+    }
+
+    public async Task AnnounceAsync(string message, CancellationToken ct)
+    {
+        await RequireManagedServerAsync(ct);
+        await rest.AnnounceAsync(message, ct);
+    }
 }

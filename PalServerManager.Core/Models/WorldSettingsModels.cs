@@ -52,7 +52,11 @@ public sealed record WorldSettingsEditorSession(
     string WorldGuid,
     Dictionary<string, string> ProfileValues,
     Dictionary<string, string> GlobalValues,
-    bool IsDraft);
+    bool IsDraft)
+{
+    internal byte[]? IniRevision { get; init; }
+    internal byte[]? ProfileRevision { get; init; }
+}
 
 public sealed record WorldSettingsEditorResult(
     Dictionary<string, string> ProfileValues,

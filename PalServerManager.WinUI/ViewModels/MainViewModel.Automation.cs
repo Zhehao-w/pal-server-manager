@@ -198,7 +198,7 @@ public partial class MainViewModel
     private async Task AnnounceSafeAsync(string message)
     {
         if (!IsServerRunning) return;
-        try { await _rest.AnnounceAsync(message, _lifetime.Token); }
+        try { await _manager.AnnounceAsync(message, _lifetime.Token); }
         catch (Exception exception) when (exception is not OperationCanceledException) { StatusMessage = $"预约已设置，但广播失败：{exception.Message}"; }
     }
 
