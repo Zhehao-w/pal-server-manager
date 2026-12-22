@@ -1,4 +1,4 @@
-using System.Security.Cryptography;
+using static HaoHaoTianTian.PalHR.Services.FileTreeService;
 using System.Text.RegularExpressions;
 using HaoHaoTianTian.PalHR.Models;
 
@@ -68,9 +68,9 @@ public sealed class WorldImportService(
             try
             {
                 Directory.CreateDirectory(staging);
-                CopyWorld(worldSource, Path.Combine(staging, slot.WorldGuid));
-                if (!SameHashes(sourceHashes, HashFiles(worldSource)) ||
-                    !SameHashes(sourceHashes, HashFiles(Path.Combine(staging, slot.WorldGuid))))
+                FileTreeService.Copy(worldSource, Path.Combine(staging, slot.WorldGuid), cancellationToken);
+                if (!HashMapsEqual(sourceHashes, HashFiles(worldSource)) ||
+                    !HashMapsEqual(sourceHashes, HashFiles(Path.Combine(staging, slot.WorldGuid))))
                     throw new InvalidOperationException("复制后的文件校验失败，未登记导入存档。");
                 if (IsRunning()) throw new InvalidOperationException("复制期间 PalServer 已启动，已取消导入。");
                 await RequireCandidateAsync(registry, selectedPath, expectedUid, cancellationToken);
@@ -89,8 +89,8 @@ public sealed class WorldImportService(
 
                 var beforeCommit = await File.ReadAllBytesAsync(context.StatePaths.RegistryPath, cancellationToken);
                 if (IsRunning() || !oldRegistry.SequenceEqual(beforeCommit) ||
-                    !SameHashes(sourceHashes, HashFiles(worldSource)) ||
-                    !SameHashes(publishedHashes, HashFiles(publishedWorld)))
+                    !HashMapsEqual(sourceHashes, HashFiles(worldSource)) ||
+                    !HashMapsEqual(publishedHashes, HashFiles(publishedWorld)))
                     throw new InvalidOperationException("导入期间服务器、来源或登记内容发生变化；已取消。");
                 await identity.AuditOrThrowAsync(registry, checkInterruptedOperation: false, cancellationToken: cancellationToken);
                 checkpoint?.Invoke(WorldImportCheckpoint.BeforeRegistryCommit);
@@ -117,7 +117,7 @@ public sealed class WorldImportService(
                         throw new InvalidOperationException("登记内容已变化，保留事务证据供检查。");
                     if (Directory.Exists(destination))
                     {
-                        if (publishedHashes is null || !SameHashes(publishedHashes, HashFiles(publishedWorld)))
+                        if (publishedHashes is null || !HashMapsEqual(publishedHashes, HashFiles(publishedWorld)))
                             throw new InvalidOperationException("已发布目录状态不明，保留事务证据供检查。");
                         BackupService.RejectReparsePoints(destination);
                         Directory.Delete(destination, recursive: true);
@@ -222,7 +222,7 @@ public sealed class WorldImportService(
                 }
                 if (File.Exists(profilePath) || File.Exists(profilePath + ".previous"))
                     throw new InvalidOperationException("未提交的世界设置档未能清理，保留事务证据供检查。");
-                if (!SameHashes(sourceHashes, HashFiles(worldSource)))
+                if (!HashMapsEqual(sourceHashes, HashFiles(worldSource)))
                     throw new InvalidOperationException("原位来源未恢复到接入前状态，保留事务证据供检查。");
                 if (journalCreated) journal.Complete();
             }
@@ -287,7 +287,7 @@ public sealed class WorldImportService(
         if ((!string.Equals(container, candidate.WorldPath, StringComparison.OrdinalIgnoreCase) &&
              Directory.EnumerateFileSystemEntries(container, "*", SearchOption.TopDirectoryOnly)
                  .Any(path => !string.Equals(path, candidate.WorldPath, StringComparison.OrdinalIgnoreCase))) ||
-            !SameHashes(sourceHashes, HashFiles(candidate.WorldPath!)))
+            !HashMapsEqual(sourceHashes, HashFiles(candidate.WorldPath!)))
             return "已导入存档，但旧来源含额外内容或已变化，未自动删除；请检查重复 UID 文件夹。";
         Directory.Delete(container, recursive: true);
         return null;
@@ -305,28 +305,6 @@ public sealed class WorldImportService(
         return candidate;
     }
 
-    private static void CopyWorld(string source, string destination)
-    {
-        var pending = new Stack<(string Source, string Destination)>();
-        pending.Push((source, destination));
-        while (pending.Count > 0)
-        {
-            var current = pending.Pop();
-            if ((File.GetAttributes(current.Source) & FileAttributes.ReparsePoint) != 0)
-                throw new InvalidOperationException("来源世界包含重解析点，不能安全复制。");
-            Directory.CreateDirectory(current.Destination);
-            foreach (var child in Directory.EnumerateFileSystemEntries(current.Source, "*", SearchOption.TopDirectoryOnly))
-            {
-                var attributes = File.GetAttributes(child);
-                if ((attributes & FileAttributes.ReparsePoint) != 0)
-                    throw new InvalidOperationException("来源世界包含重解析点，不能安全复制。");
-                var target = Path.Combine(current.Destination, Path.GetFileName(child));
-                if ((attributes & FileAttributes.Directory) != 0) pending.Push((child, target));
-                else File.Copy(child, target, overwrite: false);
-            }
-        }
-    }
-
     private static Dictionary<string, string> HashFiles(string root)
     {
         BackupService.RejectReparsePoints(root);
@@ -334,14 +312,4 @@ public sealed class WorldImportService(
             path => Path.GetRelativePath(root, path),
             path => HashFile(path), StringComparer.OrdinalIgnoreCase);
     }
-
-    private static string HashFile(string path)
-    {
-        using var stream = File.OpenRead(path);
-        return Convert.ToHexString(SHA256.HashData(stream));
-    }
-
-    private static bool SameHashes(IReadOnlyDictionary<string, string> expected, IReadOnlyDictionary<string, string> actual) =>
-        expected.Count == actual.Count && expected.All(item => actual.TryGetValue(item.Key, out var hash) &&
-            string.Equals(item.Value, hash, StringComparison.OrdinalIgnoreCase));
 }

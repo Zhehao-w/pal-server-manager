@@ -19,7 +19,7 @@ internal static class RestListener
             throw new IOException("无法确认本机 REST 端口属于当前 PalServer。请检查端口和进程权限。");
     }
 
-    private static IEnumerable<int> Owners(int port)
+    internal static IEnumerable<int> Owners(int port)
     {
         const int addressFamilyInet = 2, ownerPidListener = 3, insufficientBuffer = 122;
         var size = 0;

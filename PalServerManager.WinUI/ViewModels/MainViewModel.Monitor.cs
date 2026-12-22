@@ -21,9 +21,11 @@ public partial class MainViewModel
         }
         if (IsServerRunning)
         {
-            await RefreshInfoAsync(cancellationToken);
-            await RefreshMetricsAsync(cancellationToken);
-            await RefreshPlayersAsync(cancellationToken);
+            if (await RefreshInfoAsync(cancellationToken))
+            {
+                await RefreshMetricsAsync(cancellationToken);
+                await RefreshPlayersAsync(cancellationToken);
+            }
         }
         else
         {
@@ -50,7 +52,7 @@ public partial class MainViewModel
                         // Retry the whole initial refresh, including the roster of a
                         // stopped server. Incremental sampling alone may never revisit it.
                         await ReloadAsync(cancellationToken);
-                        StatusMessage = IsServerRunning ? "服务器状态监测已恢复。" : "服务器状态监测已恢复；服务器当前未运行。";
+                        if (_infoFailures == 0) StatusMessage = IsServerRunning ? "服务器状态监测已恢复。" : "服务器状态监测已恢复；服务器当前未运行。";
                         recoveringFromFailure = false;
                     }
                     else
@@ -59,9 +61,11 @@ public partial class MainViewModel
                         if (now >= _nextDisk) await RefreshDiskAsync(cancellationToken);
                         if (IsServerRunning)
                         {
-                            if (now >= _nextPlayers) await RefreshPlayersAsync(cancellationToken);
-                            if (now >= _nextMetrics) await RefreshMetricsAsync(cancellationToken);
-                            else if (now >= _nextInfo) await RefreshInfoAsync(cancellationToken);
+                            if ((now >= _nextPlayers || now >= _nextMetrics) && await RefreshInfoAsync(cancellationToken))
+                            {
+                                if (now >= _nextPlayers) await RefreshPlayersAsync(cancellationToken);
+                                if (now >= _nextMetrics) await RefreshMetricsAsync(cancellationToken);
+                            }
                         }
                         else ResetStoppedDisplay();
                         UpdatedAt = $"更新于 {DateTime.Now:HH:mm:ss}";
@@ -118,7 +122,7 @@ public partial class MainViewModel
 
         if (snapshot.IsRunning && !wasRunning)
         {
-            _nextInfo = _nextMetrics = _nextPlayers = DateTimeOffset.MinValue;
+            _nextMetrics = _nextPlayers = DateTimeOffset.MinValue;
             _shutdown.ResetIdle();
         }
         else if (!snapshot.IsRunning && wasRunning)
@@ -128,22 +132,30 @@ public partial class MainViewModel
         }
     }
 
-    private async Task RefreshInfoAsync(CancellationToken cancellationToken)
+    private async Task<bool> RefreshInfoAsync(CancellationToken cancellationToken)
     {
         try
         {
             var registry = _registry ?? throw new InvalidOperationException("请先载入存档。");
             var info = await _rest.RequireWorldAsync(_slots.GetSlot(registry, registry.ActiveSlotId).WorldGuid, cancellationToken);
             ServerIdentity = $"{info.ServerName} · {info.Version}";
+            var recovered = _infoFailures > 0;
             MarkRestSuccess(RestEndpoint.Info);
+            if (recovered && StatusMessage.StartsWith("无法确认服务器身份", StringComparison.Ordinal))
+                StatusMessage = "服务器身份已重新确认。";
+            return true;
         }
         catch (Exception exception) when (exception is not OperationCanceledException)
         {
             _shutdown.ResetIdle();
             MarkRestFailure(RestEndpoint.Info, exception);
-            if (exception is InvalidOperationException or IOException) ShowError(exception.Message);
+            RestState = "未确认";
+            PlayerCount = Fps = FrameTime = "-";
+            if (!OperationFailed || StatusMessage.StartsWith("无法确认服务器身份", StringComparison.Ordinal))
+                ShowError($"无法确认服务器身份，已暂停空服计时。{exception.Message}");
+            await RefreshRosterAsync(null, PlayerPresenceMode.Unknown, DateTimeOffset.Now, cancellationToken);
+            return false;
         }
-        finally { _nextInfo = DateTimeOffset.Now.AddSeconds(60); }
     }
 
     private async Task RefreshMetricsAsync(CancellationToken cancellationToken)
@@ -272,11 +284,10 @@ public partial class MainViewModel
         _nextProcess = now.AddSeconds(10);
         _nextMetrics = now.AddSeconds(20);
         _nextPlayers = now.AddSeconds(10);
-        _nextInfo = now.AddSeconds(60);
         _nextDisk = now.AddSeconds(60);
         _nextMonitorCycle = now.AddSeconds(10);
     }
 
     private void ForceRefreshDue() =>
-        _nextProcess = _nextInfo = _nextMetrics = _nextPlayers = _nextDisk = _nextMonitorCycle = DateTimeOffset.MinValue;
+        _nextProcess = _nextMetrics = _nextPlayers = _nextDisk = _nextMonitorCycle = DateTimeOffset.MinValue;
 }

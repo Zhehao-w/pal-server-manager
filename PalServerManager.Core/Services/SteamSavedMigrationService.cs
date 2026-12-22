@@ -31,8 +31,26 @@ public static class SteamDesktopProvenance
     }
 }
 
-public sealed class SteamSavedMigrationService(AppPaths app)
+public sealed class SteamSavedMigrationService(AppPaths app, IProgress<string>? progress = null)
 {
+    public static (int Worlds, int Players, long Bytes) Estimate(ServerPaths paths, CancellationToken ct)
+    {
+        long bytes = 0;
+        int worlds = 0, players = 0;
+        foreach (var (file, directory) in FileTreeService.Walk(paths.SavedRoot))
+        {
+            ct.ThrowIfCancellationRequested();
+            if (directory) continue;
+            bytes += new FileInfo(file).Length;
+            var parts = Path.GetRelativePath(paths.SaveRoot, file).Split(Path.DirectorySeparatorChar);
+            if (parts.Length is not (3 or 4) || !Guid.TryParseExact(parts[1], "N", out _)) continue;
+            if (parts.Length == 3 && parts[2].Equals("Level.sav", StringComparison.OrdinalIgnoreCase)) worlds++;
+            if (parts.Length == 4 && parts[2].Equals("Players", StringComparison.OrdinalIgnoreCase) &&
+                file.EndsWith(".sav", StringComparison.OrdinalIgnoreCase) && !file.EndsWith("_dps.sav", StringComparison.OrdinalIgnoreCase)) players++;
+        }
+        return (worlds, players, bytes);
+    }
+
     private const string Origin = ".pal-manager-steam-source.json";
     private const string PreviousSteamInstallFile = "PreviousSteamInstall.json";
     private sealed record PreviousSteamInstall(string SourceRoot);
@@ -56,7 +74,7 @@ public sealed class SteamSavedMigrationService(AppPaths app)
     {
         var source = Path.Combine(context.ServerPaths.ServerRoot, Origin);
         if (!File.Exists(source)) return;
-        RejectLinkedAncestors(source);
+        PathSafety.RejectReparse(source);
         var previous = ReadPrevious(source);
         await files.WriteJsonAsync(Path.Combine(context.StatePaths.StateRoot, PreviousSteamInstallFile), previous,
             cancellationToken: ct, createOnly: true);
@@ -102,10 +120,10 @@ public sealed class SteamSavedMigrationService(AppPaths app)
         var sourceSaved = original.ServerPaths.SavedRoot;
         var targetSaved = target.SavedRoot;
         var targetParent = Path.GetDirectoryName(targetSaved)!;
-        if (Contains(original.ServerPaths.ServerRoot, target.ServerRoot) || Contains(target.ServerRoot, original.ServerPaths.ServerRoot))
+        if (PathSafety.Overlaps(original.ServerPaths.ServerRoot, target.ServerRoot))
             throw new InvalidOperationException("迁移源和目标必须是两个互不包含的独立目录。");
-        RejectLinkedAncestors(sourceSaved);
-        RejectLinkedAncestors(targetSaved);
+        PathSafety.RejectReparse(sourceSaved);
+        PathSafety.RejectReparse(targetSaved);
         RequireStoppedAndClean();
         RequireEmptyTarget();
 
@@ -115,6 +133,10 @@ public sealed class SteamSavedMigrationService(AppPaths app)
         try
         {
             var sourceBefore = await InventoryAsync(sourceSaved, cancellationToken);
+            var total = sourceBefore.Values.Sum(item => item.Length);
+            FileTreeService.EnsureCapacity(stage, total);
+            long copied = 0;
+            var nextReport = Environment.TickCount64;
             foreach (var (relative, expected) in sourceBefore)
             {
                 cancellationToken.ThrowIfCancellationRequested();
@@ -134,11 +156,18 @@ public sealed class SteamSavedMigrationService(AppPaths app)
                     output.Flush(flushToDisk: true);
                 }
                 File.SetLastWriteTimeUtc(destination, expected.LastWriteTimeUtc);
+                copied += expected.Length;
+                if (Environment.TickCount64 >= nextReport)
+                {
+                    progress?.Report($"正在迁移 · {copied / 1048576d:N1} / {total / 1048576d:N1} MB");
+                    nextReport = Environment.TickCount64 + 200;
+                }
             }
 
+            progress?.Report("正在核对源文件与迁移副本…");
             Verify(sourceBefore, await InventoryAsync(stage, cancellationToken));
             Verify(sourceBefore, await InventoryAsync(sourceSaved, cancellationToken));
-            RejectLinkedAncestors(targetSaved);
+            PathSafety.RejectReparse(targetSaved);
             RequireStoppedAndClean();
             RequireEmptyTarget();
             cancellationToken.ThrowIfCancellationRequested();
@@ -178,55 +207,18 @@ public sealed class SteamSavedMigrationService(AppPaths app)
     private static bool HasTransactions(ServerPaths paths) => Directory.Exists(paths.SaveRoot) &&
         Directory.EnumerateFileSystemEntries(paths.SaveRoot, ".pal-*", SearchOption.TopDirectoryOnly).Any();
 
-    private static bool Contains(string root, string candidate)
-    {
-        var fullRoot = Path.TrimEndingDirectorySeparator(Path.GetFullPath(root));
-        var fullCandidate = Path.TrimEndingDirectorySeparator(Path.GetFullPath(candidate));
-        var prefix = Path.EndsInDirectorySeparator(fullRoot) ? fullRoot : fullRoot + Path.DirectorySeparatorChar;
-        return fullCandidate.Equals(fullRoot, StringComparison.OrdinalIgnoreCase) ||
-               fullCandidate.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static void RejectLinkedAncestors(string path)
-    {
-        for (var current = new DirectoryInfo(path); current is not null; current = current.Parent)
-        {
-            try { RejectLink(current.FullName, File.GetAttributes(current.FullName)); }
-            catch (DirectoryNotFoundException) { }
-            catch (FileNotFoundException) { }
-        }
-    }
-
-    private static void RejectLink(string path, FileAttributes attributes)
-    {
-        if ((attributes & FileAttributes.ReparsePoint) != 0)
-            throw new InvalidOperationException($"拒绝迁移包含符号链接或重解析点的范围：{path}");
-    }
-
     private sealed record Fingerprint(bool IsDirectory, long Length, string Hash, DateTime LastWriteTimeUtc);
 
     private static async Task<Dictionary<string, Fingerprint>> InventoryAsync(string root, CancellationToken token)
     {
         var result = new Dictionary<string, Fingerprint>(StringComparer.OrdinalIgnoreCase);
-        var pending = new Stack<string>();
-        pending.Push(root);
-        while (pending.TryPop(out var parent))
+        foreach (var (item, directory) in FileTreeService.Walk(root))
         {
             token.ThrowIfCancellationRequested();
-            RejectLink(parent, File.GetAttributes(parent));
-            foreach (var item in Directory.EnumerateFileSystemEntries(parent))
+            var relative = Path.GetRelativePath(root, item);
+            if (directory) result.Add(relative, new(true, 0, "", default));
+            else
             {
-                token.ThrowIfCancellationRequested();
-                var attrs = File.GetAttributes(item);
-                RejectLink(item, attrs);
-                var relative = Path.GetRelativePath(root, item);
-                if ((attrs & FileAttributes.Directory) != 0)
-                {
-                    result.Add(relative, new(true, 0, "", default));
-                    pending.Push(item);
-                    continue;
-                }
-
                 await using var stream = new FileStream(item, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, true);
                 var hash = Convert.ToHexString(await SHA256.HashDataAsync(stream, token));
                 result.Add(relative, new(false, stream.Length, hash, File.GetLastWriteTimeUtc(item)));

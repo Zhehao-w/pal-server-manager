@@ -8,6 +8,8 @@ public sealed class ServerManagerService(
     WorldIdentityAuditService identity, WorldOptionService worldOptions, PalServerBuildService builds,
     OperationJournalService journal, SafeFileService safeFiles, IPowerService power, LoggingService log)
 {
+    public BackupService Backups => backups;
+    public bool SleepProtected => keepAwake.IsProtectionActive;
     private readonly SemaphoreSlim _operationGate = new(1, 1);
     public Func<WorldOptionConflict, Task<WorldOptionDecision>>? ResolveWorldOptionAsync { get; set; }
     public Func<SaveSlot, string, string?, Task<UpdateProtectionDecision>>? ResolveUpdateProtectionAsync { get; set; }
@@ -133,7 +135,7 @@ public sealed class ServerManagerService(
             progress?.Report("正在检查更新前的保护快照…");
             if (!SteamCmdProvider.IsUpdatePending(path))
                 await backups.CreatePreUpdateSnapshotAsync(registry, registry.ActiveSlotId,
-                    await builds.GetCurrentBuildAsync(token), token);
+                    await builds.GetCurrentBuildAsync(token), token, progress);
             // An interrupted update already had a verified snapshot before SteamCMD was invoked.
             // Retrying repairs binaries; a successful update never starts the game automatically.
             return await provider.InstallOrUpdatePalServerAsync(steamCmdRoot, path, token, expectedBuild, progress);
@@ -195,6 +197,8 @@ public sealed class ServerManagerService(
         var previous = (await builds.LoadAsync(ct)).Worlds.GetValueOrDefault(target.WorldGuid);
         var firstLaunch = PalServerBuildService.NeedsProtection(previous, build);
         if (firstLaunch)
+            op.RecoverySnapshotPath = await backups.FindMatchingSnapshotAsync(registry, target.Id, ct);
+        if (firstLaunch && op.RecoverySnapshotPath is null)
         {
             var decision = ResolveUpdateProtectionAsync is null ? UpdateProtectionDecision.SnapshotAndStart
                 : await ResolveUpdateProtectionAsync(target, build, previous?.GameVersion);
@@ -237,7 +241,7 @@ public sealed class ServerManagerService(
 
             await processes.StartAsync(launch, ct);
             await TryKeepAwakeAsync(ct);
-            var info = await WaitForRestReadyAsync(TimeSpan.FromSeconds(firstLaunch ? 240 : 90), ct);
+            var info = await rest.WaitForReadyAsync(processes, TimeSpan.FromSeconds(firstLaunch ? 240 : 90), ct);
             await TryKeepAwakeAsync(ct);
             if (!string.Equals(info.WorldGuid, target.WorldGuid, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException($"启动后的世界 UID 不匹配。预期 {target.WorldGuid}，实际 {info.WorldGuid}。");
@@ -280,19 +284,6 @@ public sealed class ServerManagerService(
         return true;
     }
 
-    private async Task<ServerInfo> WaitForRestReadyAsync(TimeSpan timeout, CancellationToken ct)
-    {
-        var deadline = DateTimeOffset.UtcNow.Add(timeout); Exception? last = null;
-        while (DateTimeOffset.UtcNow < deadline && processes.GetSnapshot().IsRunning)
-        {
-            ct.ThrowIfCancellationRequested();
-            try { return await rest.GetInfoAsync(ct); } catch (Exception e) when (e is not OperationCanceledException) { last = e; }
-            await Task.Delay(TimeSpan.FromSeconds(3), ct);
-        }
-        if (!processes.GetSnapshot().IsRunning) throw new InvalidOperationException("PalServer 在 REST API 就绪前意外退出。", last);
-        throw new TimeoutException($"PalServer 已运行，但 REST API 在 {(int)timeout.TotalSeconds} 秒内没有就绪。", last);
-    }
-
     private async Task CreateAndStartCoreAsync(string tag, NewWorldSettingsChoice choice, CancellationToken ct)
     {
         RequireNoPendingDownload();
@@ -332,7 +323,7 @@ public sealed class ServerManagerService(
             Directory.CreateDirectory(context.ServerPaths.ActivePath);
             await slots.ClearWorldGuidForGenerationAsync(ct);
             await processes.StartAsync(launch, ct); await TryKeepAwakeAsync(ct);
-            var info = await WaitForRestReadyAsync(TimeSpan.FromSeconds(120), ct);
+            var info = await rest.WaitForReadyAsync(processes, TimeSpan.FromSeconds(120), ct);
             await TryKeepAwakeAsync(ct);
             if (!Guid.TryParseExact(info.WorldGuid, "N", out var generatedGuid))
                 throw new InvalidOperationException("PalServer 返回的新世界 UID 无效，已拒绝注册新存档。");

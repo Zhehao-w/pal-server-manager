@@ -43,7 +43,7 @@ public sealed class ServerRegistryService(AppPaths app, SafeFileService files)
         try
         {
             var document = await LoadAsync(cancellationToken);
-            if (document.Servers.Any(server => PathsEqual(server.ServerRoot, root)))
+            if (document.Servers.Any(server => PathSafety.PathsEqual(server.ServerRoot, root)))
                 throw new InvalidOperationException("This PalServer installation is already registered. Select its existing registration.");
             var original = Copy(document);
             var registered = RegisteredServer.Create(name, root);
@@ -88,7 +88,7 @@ public sealed class ServerRegistryService(AppPaths app, SafeFileService files)
             var document = await LoadAsync(cancellationToken);
             var index = document.Servers.FindIndex(server => server.Id == id);
             if (index < 0) throw new InvalidOperationException("Server registration not found.");
-            if (document.Servers.Any(server => server.Id != id && PathsEqual(server.ServerRoot, root)))
+            if (document.Servers.Any(server => server.Id != id && PathSafety.PathsEqual(server.ServerRoot, root)))
                 throw new InvalidOperationException("That PalServer path belongs to a different registration.");
             var original = document.Servers[index];
             var relocated = original with { ServerRoot = root };
@@ -192,8 +192,4 @@ public sealed class ServerRegistryService(AppPaths app, SafeFileService files)
         if (document.SelectedServerId is not null && !document.Servers.Any(server => server.Id == document.SelectedServerId))
             throw new InvalidOperationException("Selected server ID does not exist.");
     }
-
-    private static bool PathsEqual(string first, string second) =>
-        string.Equals(Path.GetFullPath(first).TrimEnd(Path.DirectorySeparatorChar),
-            Path.GetFullPath(second).TrimEnd(Path.DirectorySeparatorChar), StringComparison.OrdinalIgnoreCase);
 }

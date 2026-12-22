@@ -9,6 +9,18 @@ internal enum RestoreMode { Restore, Start, Restart }
 
 internal static class ManagerDialogs
 {
+    internal static bool CopyText(string text)
+    {
+        try
+        {
+            var data = new global::Windows.ApplicationModel.DataTransfer.DataPackage();
+            data.SetText(text);
+            global::Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(data);
+            return true;
+        }
+        catch { return false; }
+    }
+
     private static TextBlock Note(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap, MaxWidth = 460 };
 
     public static async Task<bool> ConfirmAsync(XamlRoot root, string title, string message)
@@ -95,4 +107,36 @@ internal static class ManagerDialogs
             1 => NewWorldSettingsMode.GameDefaults, 2 => NewWorldSettingsMode.Custom, _ => NewWorldSettingsMode.CopyCurrent
         });
     }
+    internal static async Task<bool> ShowProgressAsync(XamlRoot root, string title, Func<IProgress<string>, CancellationToken, Task> action,
+        string failureHint = "")
+    {
+        using var cancel = new CancellationTokenSource();
+        var status = DataLocationDialog.Line("正在准备…");
+        var panel = new StackPanel { Spacing = 12, MaxWidth = 520 };
+        panel.Children.Add(status);
+        panel.Children.Add(new ProgressBar { IsIndeterminate = true });
+        var dialog = new ContentDialog { XamlRoot = root, Title = title, Content = panel, CloseButtonText = "取消操作" };
+        var busy = true;
+        dialog.Closing += (_, args) =>
+        {
+            if (!busy) return;
+            args.Cancel = true;
+            cancel.Cancel();
+            status.Text = "正在取消，请稍候…";
+        };
+        var shown = dialog.ShowAsync();
+        string error;
+        try
+        {
+            await action(new Progress<string>(message => status.Text = message), cancel.Token);
+            return true;
+        }
+        catch (OperationCanceledException) when (cancel.IsCancellationRequested) { error = "已取消操作。"; }
+        catch (Exception ex) { error = ex.Message; }
+        finally { busy = false; dialog.Hide(); await shown; }
+        await new ContentDialog { XamlRoot = root, Title = "操作未完成",
+            Content = DataLocationDialog.Line(error + failureHint, selectable: true), CloseButtonText = "返回" }.ShowAsync();
+        return false;
+    }
+
 }

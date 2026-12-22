@@ -1,3 +1,4 @@
+using static HaoHaoTianTian.PalHR.Services.FileTreeService;
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -9,11 +10,14 @@ namespace HaoHaoTianTian.PalHR.Services;
 public sealed partial class BackupService(PalContext context, ServerProcessService processes, SaveSlotService slots, WorldSettingsService worldSettings, SafeFileService files, LoggingService log,
     Action<BackupCheckpoint, string>? checkpoint = null, Func<string, long, bool>? capacityProbe = null, Func<string, string>? volumeIdentity = null)
 {
-    public async Task<IReadOnlyList<BackupEntry>> ListAsync(SaveSlotRegistry registry, CancellationToken cancellationToken = default) =>
+    public Task<IReadOnlyList<BackupEntry>> ListAsync(SaveSlotRegistry registry, CancellationToken cancellationToken = default) =>
+        ListWorldAsync(registry, registry.ActiveSlotId, cancellationToken);
+
+    private async Task<IReadOnlyList<BackupEntry>> ListWorldAsync(SaveSlotRegistry registry, int slotId, CancellationToken cancellationToken) =>
         await Task.Run(() =>
         {
-            var worldGuid = slots.GetSlot(registry, registry.ActiveSlotId).WorldGuid;
-            var worldPath = GetActiveWorldPath(registry);
+            var worldGuid = slots.GetSlot(registry, slotId).WorldGuid;
+            var worldPath = Path.Combine(slots.GetSlotPath(registry, slotId), worldGuid);
             var sources = new[]
             {
                 (BackupKind.Native, "游戏自动备份", context.ServerPaths.BuiltInBackupRoot(worldPath)),
@@ -23,12 +27,14 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
             foreach (var source in sources)
             {
                 if (!Directory.Exists(source.Item3)) continue;
+                PathSafety.RejectReparse(source.Item3);
                 foreach (var folder in Directory.EnumerateDirectories(source.Item3))
                 {
                     cancellationToken.ThrowIfCancellationRequested();
                     var name = Path.GetFileName(folder);
                     var kind = source.Item1 == BackupKind.Native ? BackupKind.Native : name.StartsWith("pre-update-", StringComparison.OrdinalIgnoreCase) ? BackupKind.PreUpdate : BackupKind.Protection;
                     if (!IsValidName(kind, name) || !IsValidBackup(folder)) continue;
+                    RejectReparsePoints(folder);
                     var capturedAt = new DateTimeOffset(Directory.GetLastWriteTime(folder));
                     if (source.Item1 == BackupKind.Native && DateTime.TryParseExact(name, "yyyy.MM.dd-HH.mm.ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed))
                         capturedAt = new DateTimeOffset(parsed);
@@ -147,7 +153,7 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
         return protectionPath;
     }
 
-    public async Task<BackupEntry> CreatePreUpdateSnapshotAsync(SaveSlotRegistry registry, int slotId, string buildId, CancellationToken cancellationToken = default)
+    public async Task<BackupEntry> CreatePreUpdateSnapshotAsync(SaveSlotRegistry registry, int slotId, string buildId, CancellationToken cancellationToken = default, IProgress<string>? progress = null)
     {
         if (processes.GetSnapshot().IsRunning) throw new InvalidOperationException("更新前保护快照必须在服务器启动前创建。");
         slots.ValidateSlot(registry, slotId);
@@ -155,7 +161,7 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
         var worldPath = Path.Combine(slots.GetSlotPath(registry, slotId), slot.WorldGuid);
         var root = PathSafety.RequireInside(context.StatePaths.BackupRoot, context.StatePaths.WorldBackupRoot(slot.WorldGuid));
         var name = $"pre-update-{DateTime.Now:yyyyMMdd-HHmmss-fff}";
-        var destination = await Task.Run(() => CreateVerifiedSnapshotAsync(registry, slotId, worldPath, root, name, "pre-update", buildId, cancellationToken), cancellationToken);
+        var destination = await Task.Run(() => CreateVerifiedSnapshotAsync(registry, slotId, worldPath, root, name, "pre-update", buildId, cancellationToken, progress), cancellationToken);
         var size = Directory.EnumerateFiles(destination, "*", SearchOption.AllDirectories).Sum(path => new FileInfo(path).Length) / (1024d * 1024d);
         var count = CountPlayerSaves(destination);
         await log.WriteAsync($"Created pre-update snapshot for save {slot.Id}, world {slot.WorldGuid}, build {buildId}: {destination}", cancellationToken);
@@ -254,20 +260,7 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
         return paths.Concat(paths.Select(path => path + ".previous")).ToArray();
     }
 
-    public static void RejectReparsePoints(string root)
-    {
-        var pending = new Stack<string>();
-        pending.Push(root);
-        while (pending.Count > 0)
-        {
-            var current = pending.Pop();
-            var attributes = File.GetAttributes(current);
-            if ((attributes & FileAttributes.ReparsePoint) != 0)
-                throw new InvalidOperationException("存档包含符号链接或重解析点，已拒绝删除。");
-            if ((attributes & FileAttributes.Directory) == 0) continue;
-            foreach (var child in Directory.EnumerateFileSystemEntries(current, "*", SearchOption.TopDirectoryOnly)) pending.Push(child);
-        }
-    }
+    public static void RejectReparsePoints(string root) => FileTreeService.RejectReparseTree(root);
 
     private static Dictionary<string, string> HashDeleteSources(string parked, IEnumerable<string> metadata)
     {
@@ -290,15 +283,12 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
         Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories).ToDictionary(
             path => Path.GetRelativePath(root, path).Replace('\\', '/'), HashFile, StringComparer.OrdinalIgnoreCase);
 
-    private static bool HashMapsEqual(IReadOnlyDictionary<string, string> expected, IReadOnlyDictionary<string, string> actual) =>
-        expected.Count == actual.Count && expected.All(pair => actual.TryGetValue(pair.Key, out var hash) &&
-            string.Equals(hash, pair.Value, StringComparison.OrdinalIgnoreCase));
-
     private async Task<string> CreateVerifiedSnapshotAsync(SaveSlotRegistry registry, int slotId, string worldPath,
-        string root, string name, string type, string buildId, CancellationToken cancellationToken)
+        string root, string name, string type, string buildId, CancellationToken cancellationToken, IProgress<string>? progress = null)
     {
         if (!IsValidBackup(worldPath)) throw new InvalidOperationException("当前世界缺少非空 Level.sav，或 Players 路径不是目录。");
-        EnsureCapacity(root, PayloadBytes(worldPath));
+        var total = PayloadBytes(worldPath);
+        EnsureCapacity(root, total);
         Directory.CreateDirectory(root);
         var final = PathSafety.RequireInside(root, Path.Combine(root, name));
         if (Directory.Exists(final)) throw new IOException($"保护快照已存在：{final}");
@@ -306,7 +296,18 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
         Directory.CreateDirectory(incomplete);
         // An interrupted or failed copy remains visibly incomplete and is never
         // listed as a valid backup. The authoritative world is untouched.
-        CopyPayload(worldPath, incomplete, cancellationToken);
+        long copied = 0, next = 0;
+        int count = 0;
+        CopyPayload(worldPath, incomplete, cancellationToken, target =>
+        {
+            if (progress is null) return;
+            count++;
+            copied += new FileInfo(target).Length;
+            if (Environment.TickCount64 < next) return;
+            next = Environment.TickCount64 + 200;
+            progress.Report($"正在创建保护快照 · {count} 个文件 · {copied / 1048576d:N1} / {total / 1048576d:N1} MB");
+        });
+        progress?.Report("正在核对存档内容和快照清单…");
         // Archive local overrides separately. Restore must retain the live overrides.
         foreach (var nameInWorld in WorldOptionService.FileNames)
         {
@@ -324,20 +325,15 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
         return final;
     }
 
-    private void EnsureCapacity(string destination, long payloadBytes)
-    {
-        var required = checked(payloadBytes + Math.Max(8L * 1024 * 1024, payloadBytes / 20));
-        var available = capacityProbe?.Invoke(destination, required) ??
-            new DriveInfo(Path.GetPathRoot(Path.GetFullPath(destination))!).AvailableFreeSpace >= required;
-        if (!available) throw new IOException($"备份目标空间不足：至少需要 {required:N0} 字节：{destination}");
-    }
+    private void EnsureCapacity(string destination, long payloadBytes) =>
+        FileTreeService.EnsureCapacity(destination, payloadBytes, capacityProbe);
 
-    private void CopyPayload(string source, string destination, CancellationToken cancellationToken)
+    private void CopyPayload(string source, string destination, CancellationToken cancellationToken, Action<string>? copied = null)
     {
         foreach (var item in EnumeratePayload(source))
         {
             cancellationToken.ThrowIfCancellationRequested();
-            CopyItem(item, Path.Combine(destination, Path.GetFileName(item)), cancellationToken);
+            CopyItem(item, Path.Combine(destination, Path.GetFileName(item)), cancellationToken, copied);
         }
     }
 
@@ -394,12 +390,6 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
     private static Dictionary<string, string> PayloadHashes(string root) => PayloadFiles(root).ToDictionary(
         path => Path.GetRelativePath(root, path).Replace('\\', '/'),
         path => HashFile(path), StringComparer.OrdinalIgnoreCase);
-
-    private static string HashFile(string path)
-    {
-        using var stream = File.OpenRead(path);
-        return Convert.ToHexString(SHA256.HashData(stream));
-    }
 
     private static IEnumerable<string> PayloadFiles(string root) => EnumeratePayload(root).SelectMany(path =>
         File.Exists(path) ? [path] : Directory.EnumerateFiles(path, "*", SearchOption.AllDirectories));
@@ -531,26 +521,12 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
         else File.Move(source, destination);
     }
 
-    private void CopyItem(string source, string destination, CancellationToken cancellationToken)
-    {
-        if (File.Exists(source))
+    private void CopyItem(string source, string destination, CancellationToken cancellationToken, Action<string>? copied = null) =>
+        FileTreeService.Copy(source, destination, cancellationToken, target =>
         {
-            cancellationToken.ThrowIfCancellationRequested();
-            File.Copy(source, destination, true);
-            checkpoint?.Invoke(BackupCheckpoint.DuringCopy, destination);
-            return;
-        }
-        Directory.CreateDirectory(destination);
-        foreach (var directory in Directory.EnumerateDirectories(source, "*", SearchOption.AllDirectories))
-            Directory.CreateDirectory(Path.Combine(destination, Path.GetRelativePath(source, directory)));
-        foreach (var file in Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories))
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            var target = Path.Combine(destination, Path.GetRelativePath(source, file));
-            File.Copy(file, target, true);
             checkpoint?.Invoke(BackupCheckpoint.DuringCopy, target);
-        }
-    }
+            copied?.Invoke(target);
+        }, overwrite: true);
 
     [GeneratedRegex("^\\d{4}\\.\\d{2}\\.\\d{2}-\\d{2}\\.\\d{2}\\.\\d{2}$", RegexOptions.CultureInvariant)] private static partial Regex NativeNameRegex();
     [GeneratedRegex("^before-rollback-\\d{8}-\\d{6}-\\d{3}$", RegexOptions.CultureInvariant)] private static partial Regex ProtectionNameRegex();

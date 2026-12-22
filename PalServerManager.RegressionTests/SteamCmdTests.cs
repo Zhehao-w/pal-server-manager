@@ -5,7 +5,7 @@ internal static partial class RegressionCases
 {
     internal static Task SteamCmdProviderAsync() => InTempAsync(async root =>
     {
-        Equal("12345", SteamCmdProvider.ParsePublicBuild("""
+        Equal("12345", SteamManifest.ParsePublicBuild("""
             Steam Console Client
             "2394010"
             {
@@ -17,7 +17,7 @@ internal static partial class RegressionCases
                 }
             }
             """)!);
-        True(SteamCmdProvider.ParsePublicBuild("""
+        True(SteamManifest.ParsePublicBuild("""
             "2394010" { "depots" { "branches" { "other" { "buildid" "9876" } } } }
             """) is null, "private branch was treated as public");
         var command = Path.Combine(root, "SteamCMD with spaces");
@@ -74,7 +74,11 @@ internal static partial class RegressionCases
                 "\"AppState\" { \"appid\" \"2394010\" \"StateFlags\" \"4\" \"buildid\" \"" + incomingBuild + "\" }", ct);
             return "Success! App '2394010' fully installed.";
         });
-        Equal("100", (await provider.InstallOrUpdatePalServerAsync(tools, game)).BuildId);
+        var app = AppPaths.ForExplicitRoots(manager, Path.Combine(root, "state"));
+        var installer = new SteamInstallationService(app, new ServerRegistryService(app, new SafeFileService()), provider);
+        var progress = new Progress<string>();
+        await ThrowsAsync<InvalidOperationException>(() => installer.InstallAsync(tools, app.LocalStateRoot, "", null, false, null, progress, default));
+        Equal("100", (await installer.InstallAsync(tools, game, "", null, false, null, progress, default)).BuildId);
         True(lastArgs.Contains("validate"), "initial install omitted validation");
         True(!SteamCmdProvider.IsUpdatePending(game), "verified install left a pending marker");
         Equal(tools, provider.GetSteamCmdRoot(game)!);

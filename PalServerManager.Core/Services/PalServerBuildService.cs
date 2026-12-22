@@ -15,7 +15,7 @@ public sealed class PalServerBuildService(PalContext context, SafeFileService fi
         var apps = parent?.Name.Equals("common", StringComparison.OrdinalIgnoreCase) == true && parent.Parent is { } steamApps
             ? steamApps.FullName : Path.Combine(paths.ServerRoot, "steamapps");
         var manifest = Path.Combine(apps, $"appmanifest_{SteamCmdProvider.AppId}.acf");
-        if (File.Exists(manifest)) parts.Add("steam:" + SteamCmdProvider.ReadManifest(manifest));
+        if (File.Exists(manifest)) parts.Add("steam:" + SteamManifest.ReadManifest(manifest));
 
         // SteamCMD and copied installations may have no manifest. The launcher
         // can stay unchanged across updates to the actual game binaries.

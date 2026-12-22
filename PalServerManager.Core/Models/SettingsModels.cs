@@ -11,6 +11,7 @@ public sealed class RootCache
 
 public sealed class ManagerSettings
 {
+    [JsonPropertyName("exitAfterStop")] public bool ExitAfterStop { get; set; }
     [JsonPropertyName("version")] public int Version { get; set; } = 2;
     [JsonPropertyName("idleShutdownEnabled")] public bool IdleShutdownEnabled { get; set; } = true;
     [JsonPropertyName("idleShutdownMinutes")] public int IdleShutdownMinutes { get; set; } = 15;

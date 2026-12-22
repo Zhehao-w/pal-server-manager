@@ -19,6 +19,31 @@ internal static partial class RegressionCases
         True(!File.Exists(env.Context.StatePaths.PendingOperationPath), "wrong target started a transaction");
     });
 
+    internal static Task SnapshotStorageAsync() => InTempAsync(async root =>
+    {
+        var (env, registry, world, _) = await CreateRestoreFixtureAsync(root);
+        var snapshots = env.Backups;
+        var first = await snapshots.CreatePreUpdateSnapshotAsync(registry, registry.ActiveSlotId, "old");
+        Equal(first.Path, (await snapshots.FindMatchingSnapshotAsync(registry, registry.ActiveSlotId, default))!);
+        await File.AppendAllTextAsync(Path.Combine(world, "Level.sav"), "changed");
+        True(await snapshots.FindMatchingSnapshotAsync(registry, registry.ActiveSlotId, default) is null, "reused stale world");
+        var listing = await snapshots.StorageAsync();
+        await ThrowsAsync<InvalidOperationException>(() => snapshots.RemoveOldAsync(listing.First(x => x.Entry.Kind == BackupKind.Native)));
+        var old = listing.Single(x => x.Entry.Path == first.Path);
+        await ThrowsAsync<InvalidOperationException>(() => snapshots.RemoveOldAsync(old));
+        await Task.Delay(30);
+        var latest = await snapshots.CreatePreUpdateSnapshotAsync(registry, registry.ActiveSlotId, "new");
+        var selected = (await snapshots.StorageAsync()).Single(x => x.Entry.Path == first.Path);
+        var level = Path.Combine(latest.Path, "Level.sav");
+        var original = await File.ReadAllBytesAsync(level);
+        await File.AppendAllTextAsync(level, "corrupt");
+        await ThrowsAsync<InvalidOperationException>(() => snapshots.RemoveOldAsync(selected));
+        True(Directory.Exists(first.Path), "removed good snapshot with corrupt successor");
+        await File.WriteAllBytesAsync(level, original);
+        await snapshots.RemoveOldAsync(selected);
+        True(!Directory.Exists(first.Path) && Directory.Exists(latest.Path), "wrong snapshot cleaned");
+    });
+
     internal static Task DpsRollbackAsync() => InTempAsync(async root =>
     {
         var (env, registry, world, entry) = await CreateRestoreFixtureAsync(root);

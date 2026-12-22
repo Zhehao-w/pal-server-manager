@@ -21,6 +21,24 @@ public sealed class PalRestApiService(PalContext context, HttpClient httpClient)
         return info;
     }
 
+    internal async Task<ServerInfo> WaitForReadyAsync(ServerProcessService processes, TimeSpan timeout, CancellationToken ct)
+    {
+        var deadline = DateTimeOffset.UtcNow.Add(timeout); Exception? last = null;
+        while (DateTimeOffset.UtcNow < deadline && (await processes.GetSnapshotAsync(ct)).IsRunning)
+        {
+            ct.ThrowIfCancellationRequested();
+            try
+            {
+                var info = await GetInfoAsync(ct);
+                if (Guid.TryParseExact(info.WorldGuid, "N", out _)) return info;
+            }
+            catch (Exception e) when (e is not OperationCanceledException) { last = e; }
+            await Task.Delay(TimeSpan.FromSeconds(3), ct);
+        }
+        if (!(await processes.GetSnapshotAsync(ct)).IsRunning) throw new InvalidOperationException("PalServer 在 REST API 就绪前意外退出。", last);
+        throw new TimeoutException($"PalServer 已运行，但 REST API 在 {(int)timeout.TotalSeconds} 秒内没有就绪。", last);
+    }
+
     internal async Task SaveFirstWorldAsync(SaveSlotService slots, string uid, CancellationToken ct)
     {
         await RequireWorldAsync(uid, ct);

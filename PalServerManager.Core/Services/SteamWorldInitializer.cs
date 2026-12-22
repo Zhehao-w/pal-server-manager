@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Net.NetworkInformation;
 using HaoHaoTianTian.PalHR.Models;
 
@@ -12,7 +11,8 @@ public static class SteamWorldInitializer
     {
         var context = PalContext.ForRegisteredServer(app, RegisteredServer.Create("初始化", root));
         var paths = context.ServerPaths;
-        var processes = new ServerProcessService(context, new LoggingService(context));
+        var log = new LoggingService(context);
+        var processes = new ServerProcessService(context, log);
         var provider = new SteamCmdProvider();
         var cmd = provider.GetSteamCmdRoot(root);
         if (cmd is null || !provider.IsApproved(root, cmd) || SteamCmdProvider.IsUpdatePending(root))
@@ -31,33 +31,16 @@ public static class SteamWorldInitializer
         RequireEmpty();
         ct.ThrowIfCancellationRequested();
         progress.Report("正在首次启动，等待世界创建。取消只停止等待，不会强制结束 PalServer。");
-        using var launch = Process.Start(new ProcessStartInfo(paths.ServerExe) { WorkingDirectory = root, UseShellExecute = false })
-            ?? throw new InvalidOperationException("无法启动 PalServer。");
+        using var launch = new ServerProcessService.Launch();
+        await processes.StartAsync(launch, ct, firstRun: true);
         using var http = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false, UseProxy = false });
         var rest = new PalRestApiService(context, http);
-        var started = DateTime.UtcNow;
-        var end = started.AddMinutes(5);
-        while (DateTime.UtcNow < end)
-        {
-            await Task.Delay(2000, ct);
-            if (!(await processes.GetSnapshotAsync(ct)).IsRunning)
-            {
-                if (launch.HasExited && DateTime.UtcNow - started > TimeSpan.FromSeconds(30))
-                    throw new InvalidOperationException("PalServer 已退出，请检查服务器日志后重试。");
-                continue;
-            }
-            ServerInfo info;
-            try { info = await rest.GetInfoAsync(ct); }
-            catch (Exception error) when (error is HttpRequestException or TimeoutException or IOException) { continue; }
-            if (!Guid.TryParseExact(info.WorldGuid, "N", out _)) continue;
-            progress.Report("正在保存首个世界并核对世界 UID…");
-            var slots = new SaveSlotService(context, processes, new LoggingService(context), new SafeFileService());
-            await rest.SaveFirstWorldAsync(slots, info.WorldGuid, ct);
-            progress.Report("已保存，等待正常关服…");
-            await rest.ShutdownAsync(5, "Initial world saved.", ct);
-            await processes.WaitForExitAsync(TimeSpan.FromMinutes(2), ct);
-            return;
-        }
-        throw new TimeoutException("首个世界初始化超时，请检查 PalServer 窗口。");
+        var info = await rest.WaitForReadyAsync(processes, TimeSpan.FromMinutes(5), ct);
+        progress.Report("正在保存首个世界并核对世界 UID…");
+        var slots = new SaveSlotService(context, processes, log, new SafeFileService());
+        await rest.SaveFirstWorldAsync(slots, info.WorldGuid, ct);
+        progress.Report("已保存，等待正常关服…");
+        await rest.ShutdownAsync(5, "Initial world saved.", ct);
+        await processes.WaitForExitAsync(TimeSpan.FromMinutes(2), ct);
     }
 }

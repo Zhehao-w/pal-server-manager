@@ -27,6 +27,10 @@ internal static partial class RegressionCases
         await File.WriteAllBytesAsync(Path.Combine(active, "Players", "one_dps.sav"), [3, 1, 4]);
         await WriteSyntheticIniAsync(oldRoot);
         Directory.CreateDirectory(Path.Combine(original.SavedRoot, "EmptyFolder"));
+        var estimate = SteamSavedMigrationService.Estimate(original, default);
+        Equal(2, estimate.Worlds);
+        Equal(0, estimate.Players);
+        True(estimate.Bytes > 0, "migration estimate omitted payload");
         var before = SnapshotFiles(oldRoot);
 
         var existing = Path.Combine(target.SavedRoot, "keep.user");

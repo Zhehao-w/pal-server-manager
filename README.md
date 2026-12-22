@@ -37,7 +37,7 @@ Download the current `PalServerManager-vX.Y.Z-win-x64.zip` from the **[latest Gi
 
 Official release archives are framework-dependent Windows x64 builds produced by GitHub Actions. They are not installers.
 
-### Upgrading from v2.8
+### Upgrading from v2.8 or v2.9
 
 Close the Manager before replacing its application files. Keep your existing `Data\` folder and any separately installed tools. If you use AppData, leave it in place. Your Steam desktop server can keep running from its current location. To switch to Manager-controlled updates, [migrate to SteamCMD](#install-migrate-or-update-with-steamcmd) after saving and stopping the server.
 
@@ -54,7 +54,7 @@ Close the Manager before replacing its application files. Keep your existing `Da
 2. Run `PalServerManager.WinUI.exe`.
 3. To install a new server, see [SteamCMD setup](#install-migrate-or-update-with-steamcmd). Otherwise, select your server's `PalServer.exe` (or use **Auto Detect**).
 4. Setup checks the server installation, current world identity and launch configuration separately. Choose **接入并继续** (“Attach and continue”) once the world check passes. Attaching registers the existing `SaveGames\0` world in place; it does not change saves or configuration.
-5. Import any additional saves you want to manage.
+5. Use **扫描与导入** to find additional local worlds or import from another folder. Double-click a world to start it.
 6. Use **检查启动配置** (“Check launch configuration”), fix any reported issue, then select a world and start the server.
 
 If an existing desktop Steam server has not created a world yet, start it once outside the Manager, wait for the first save, stop it, and then recheck in the Manager.
@@ -80,15 +80,17 @@ The **检查启动配置** button is available during server setup, in the world
 1. Stop PalServer normally. For an existing UTF-8 configuration, choose **快速修复** (or **修改 REST**), enter a port and password, then **保存并复查**. Leave the password blank to keep a valid existing one. This enables REST and atomically updates the INI without creating a backup. For managed worlds use the world picker or main window. Resolve conflicting world IDs or duplicate settings manually first.
 2. For manual changes, use **用记事本打开配置** or open that INI yourself. For a new installation with no settings file, copy `DefaultPalWorldSettings.ini` from the PalServer directory to `Pal\Saved\Config\WindowsServer\PalWorldSettings.ini`; do not replace an existing file with the template. Let the server generate `GameUserSettings.ini` and its first save before setup, if needed.
 3. In the existing `OptionSettings=(...)` line under `[/Script/Pal.PalGameWorldSettings]`, set `RESTAPIEnabled=True`, set a nonempty double-quoted `AdminPassword` of your own, and set `RESTAPIPort=8212` or another unused TCP port. Update existing keys instead of adding duplicates. Save the file, recheck, and start the server to load the changes. If the connection test reports an authentication failure on a running server, make sure it was restarted after the last INI edit.
-4. The Manager connects to `127.0.0.1`. Do not forward or expose the REST port to the internet. The check never modifies firewall settings or displays the password.
+4. The Manager verifies the local TCP listener belongs to the selected installation before sending REST credentials to `127.0.0.1`. If the world UID does not match, check the active world, REST port and running process before retrying. Do not forward or expose the REST port to the internet. The check never modifies firewall settings or displays the password.
 
 See Pocketpair’s [dedicated server settings](https://docs.palworldgame.com/settings-and-operation/configuration/) for background.
 
-## What's new in 2.9.0
+## What's new in 2.10.0
 
-- Install SteamCMD and PalServer and initialize the first world from setup.
-- Migrate a Steam installation with save verification and Windows Firewall guidance.
-- Review public build updates, retry interrupted downloads and optionally restart after verification.
+- **Dashboard** — After a manual stop the Manager stays open. Start the current world, switch worlds or update the server here. To restore the previous behavior, enable **管理设置 → 手动关服后退出管理器**. Force stop and deletion still require confirmation. Scheduled shutdown uses the power-off switch as it stands at execution time.
+- **Server tools** — In **管理设置**, choose **服务器诊断** for installation, disk space, world, REST and firewall checks. Use **启动参数** to change supported options for the next Manager launch. Clear the field to restore the default arguments. Review firewall rules after changing the game port.
+- **World settings** — Search by label, description or INI key, select a category, or enable **仅看修改**. The reset arrow loads a single world option from the installed game defaults. Save to apply your edits. If another program changes the files during editing, reopen the editor before saving.
+- **Backup space** — **管理设置 → 备份空间** lists restorable backups for registered worlds. Filter by world, open a folder or select an old Manager snapshot for permanent deletion. Cleanup requires explicit confirmation and preserves the latest Manager snapshot per world, game backups and deleted-world recovery copies. The displayed total excludes incomplete copies and deleted-world archives.
+- **Update protection** — SteamCMD build IDs now participate in world protection, including content-only updates. A matching pre-update snapshot can be reused after its world data, local overrides and settings have been verified.
 
 ## Data location and moving to another PC
 

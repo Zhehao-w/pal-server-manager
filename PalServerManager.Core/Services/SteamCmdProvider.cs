@@ -17,16 +17,19 @@ public sealed class SteamCmdProvider
     private const string PendingName = ".pal-manager-steamcmd.pending";
     private const string ManagedName = ".pal-manager-steamcmd";
     private static readonly HttpClient Download = new() { Timeout = TimeSpan.FromMinutes(2) };
-    private static int? _unconfirmedPid;
     private static readonly SemaphoreSlim Operations = new(1, 1);
     private readonly SafeFileService _files = new();
-    private readonly Func<string, IEnumerable<string>, TimeSpan, CancellationToken, Task<string>> _run;
+    private readonly Func<string, IEnumerable<string>, TimeSpan, CancellationToken, Task<string>>? _simulate;
     private readonly string _install = Path.TrimEndingDirectorySeparator(AppContext.BaseDirectory);
-    private readonly bool _verify;
-    public SteamCmdProvider() : this((cmd, args, timeout, ct) => RunAsync(cmd, args, timeout, ct)) => _verify = true;
+    public SteamCmdProvider() { }
+
+    private Task<string> ExecuteAsync(string cmd, IEnumerable<string> args, TimeSpan timeout,
+        CancellationToken ct, IProgress<string>? progress = null) =>
+        _simulate?.Invoke(cmd, args, timeout, ct) ?? SteamCmdProcess.RunAsync(cmd, args, timeout, ct, progress);
+
     internal SteamCmdProvider(string install, Func<string, IEnumerable<string>, TimeSpan, CancellationToken, Task<string>> run)
         : this(run) => _install = Path.TrimEndingDirectorySeparator(install);
-    internal SteamCmdProvider(Func<string, IEnumerable<string>, TimeSpan, CancellationToken, Task<string>> run) => _run = run;
+    internal SteamCmdProvider(Func<string, IEnumerable<string>, TimeSpan, CancellationToken, Task<string>> run) => _simulate = run;
 
     private sealed record DownloadRecord(string Tool, string Operation, string? PreviousBuild, string? ExpectedBuild);
     private const string RelativePrefix = "@manager/";
@@ -42,13 +45,41 @@ public sealed class SteamCmdProvider
         return Root(expanded, tool: true);
     }
 
+    private string LastTool => Path.Combine(_install, ".steamcmd-trust", "last-tool.txt");
+
+    public string SuggestToolDirectory()
+    {
+        try
+        {
+            if (File.Exists(LastTool) && new FileInfo(LastTool).Length <= 32768)
+            {
+                var root = ExpandPath(File.ReadAllText(LastTool));
+                if (File.Exists(Exe(root))) return root;
+            }
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException) { }
+        return Path.Combine(_install, "Tools", "SteamCMD");
+    }
+
+    private async Task RememberToolAsync(string cmd)
+    {
+        if (_simulate is not null) return;
+        try { await _files.WriteTextAsync(LastTool, StorePath(cmd)); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
+    }
+
     private static string Exe(string root) => Path.Combine(root, "steamcmd.exe");
     public static bool IsUpdatePending(string serverRoot) => File.Exists(Path.Combine(serverRoot, PendingName));
 
     public async Task InstallSteamCmdAsync(string steamCmdRoot, CancellationToken ct = default)
     {
         await Operations.WaitAsync(ct);
-        try { await InstallSteamCmdCoreAsync(Root(steamCmdRoot, tool: true), ct); }
+        try
+        {
+            var cmd = Root(steamCmdRoot, tool: true);
+            await InstallSteamCmdCoreAsync(cmd, ct);
+            await RememberToolAsync(cmd);
+        }
         finally { Operations.Release(); }
     }
 
@@ -56,7 +87,7 @@ public sealed class SteamCmdProvider
     {
         if (File.Exists(Exe(root)))
         {
-            if (_verify) await VerifyValveAsync(Exe(root), ct);
+            if (_simulate is null) await VerifyValveAsync(Exe(root), ct);
             return;
         }
         if (Directory.Exists(root) && Directory.EnumerateFileSystemEntries(root).Any())
@@ -95,7 +126,7 @@ public sealed class SteamCmdProvider
             }
             using (var stream = File.OpenRead(temp))
                 if (stream.ReadByte() != 'M' || stream.ReadByte() != 'Z') throw new InvalidDataException("SteamCMD 文件无效。");
-            if (_verify) await VerifyValveAsync(temp, ct);
+            if (_simulate is null) await VerifyValveAsync(temp, ct);
             File.Move(temp, Exe(root), overwrite: false);
         }
         finally
@@ -112,10 +143,10 @@ public sealed class SteamCmdProvider
         return Path.Combine(_install, ".steamcmd-trust", Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(key))));
     }
 
-    public bool IsApproved(string root, string cmd) => !_verify || File.Exists(Approval(root, cmd));
+    public bool IsApproved(string root, string cmd) => _simulate is not null || File.Exists(Approval(root, cmd));
     private async Task ApproveAsync(string root, string cmd, CancellationToken ct)
     {
-        if (_verify && !IsApproved(root, cmd)) await _files.WriteTextAsync(Approval(root, cmd), "1", cancellationToken: ct);
+        if (_simulate is null && !IsApproved(root, cmd)) await _files.WriteTextAsync(Approval(root, cmd), "1", cancellationToken: ct);
     }
 
     public static bool HasBinding(string root) => IsUpdatePending(root) || File.Exists(Path.Combine(root, ManagedName));
@@ -145,10 +176,10 @@ public sealed class SteamCmdProvider
 
     public async Task RequireApprovedToolAsync(string root, string cmd, CancellationToken ct)
     {
-        if (GetSteamCmdRoot(root) is not { } current || !PathEqual(current, cmd) ||
+        if (GetSteamCmdRoot(root) is not { } current || !PathSafety.PathsEqual(current, cmd) ||
             !IsApproved(root, cmd) || !File.Exists(Exe(cmd)))
             throw new InvalidOperationException("请先在服务器设置中重新定位并确认 SteamCMD。");
-        if (_verify) await VerifyValveAsync(Exe(cmd), ct);
+        if (_simulate is null) await VerifyValveAsync(Exe(cmd), ct);
     }
 
     public async Task RebindAsync(string serverRoot, string steamCmdRoot, CancellationToken ct = default)
@@ -160,6 +191,7 @@ public sealed class SteamCmdProvider
             var record = ReadRecord(root) ?? throw new InvalidOperationException("未找到 SteamCMD 安装记录。");
             await InstallSteamCmdCoreAsync(cmd, ct);
             await ApproveAsync(root, cmd, ct);
+            await RememberToolAsync(cmd);
             var marker = Path.Combine(root, IsUpdatePending(root) ? PendingName : ManagedName);
             await _files.WriteJsonAsync(marker, record with { Tool = StorePath(cmd) }, cancellationToken: ct);
         }
@@ -211,20 +243,7 @@ public sealed class SteamCmdProvider
         if (!File.Exists(paths.ServerExe) ||
             (!File.Exists(paths.ShippingExe) && !File.Exists(paths.ShippingCmdExe)))
             throw new InvalidOperationException("未找到完整的 PalServer 安装。");
-        return new(paths.ServerExe, ReadManifest(Path.Combine(root, "steamapps", $"appmanifest_{AppId}.acf")));
-    }
-
-    internal static string ReadManifest(string manifest)
-    {
-        if (!File.Exists(manifest) || new FileInfo(manifest).Length > 1024 * 1024)
-            throw new InvalidOperationException("SteamCMD 未写入有效的安装清单。");
-        var app = ParseVdf(File.ReadAllText(manifest)).GetValueOrDefault("AppState") as Dictionary<string, object>;
-        var flags = app?.GetValueOrDefault("StateFlags") as string;
-        var build = app?.GetValueOrDefault("buildid") as string;
-        if (app?.GetValueOrDefault("appid") as string != AppId ||
-            !int.TryParse(flags, out var state) || state != 4 || !ulong.TryParse(build, out var id) || id == 0)
-            throw new InvalidOperationException("SteamCMD 没有确认 PalServer 已完整安装。");
-        return build!;
+        return new(paths.ServerExe, SteamManifest.ReadManifest(Path.Combine(root, "steamapps", $"appmanifest_{AppId}.acf")));
     }
 
     public async Task<SteamCmdInstallation> InstallOrUpdatePalServerAsync(string steamCmdRoot, string serverRoot, CancellationToken ct = default, string? expectedBuild = null, IProgress<string>? progress = null)
@@ -245,12 +264,13 @@ public sealed class SteamCmdProvider
             var binding = record is null ? null : ExpandPath(record.Tool);
             if (recovering && record?.ExpectedBuild is { } minimum &&
                 (expectedBuild is null || ulong.Parse(minimum) > ulong.Parse(expectedBuild))) expectedBuild = minimum;
-            if (binding is not null && !PathEqual(binding, cmd))
+            if (binding is not null && !PathSafety.PathsEqual(binding, cmd))
                 throw new InvalidOperationException("此服务器已绑定到另一个 SteamCMD 目录。");
             RequireStopped(root);
             progress?.Report("正在准备并验证 Valve SteamCMD…");
             await InstallSteamCmdCoreAsync(cmd, ct);
             await ApproveAsync(root, cmd, ct);
+            await RememberToolAsync(cmd);
             Directory.CreateDirectory(root);
             var previous = recovering ? record?.PreviousBuild : existing ? InspectFiles(root).BuildId : null;
             var request = new DownloadRecord(StorePath(cmd), recovering ? record!.Operation : existing ? "update" : "install",
@@ -261,9 +281,7 @@ public sealed class SteamCmdProvider
             var args = new List<string> { "+force_install_dir", root, "+login", "anonymous", "+app_update", AppId };
             if (!existing || recovering) args.Add("validate");
             args.Add("+quit");
-            var output = _verify
-                ? await RunAsync(cmd, args, TimeSpan.FromMinutes(90), ct, progress)
-                : await _run(cmd, args, TimeSpan.FromMinutes(90), ct);
+            var output = await ExecuteAsync(cmd, args, TimeSpan.FromMinutes(90), ct, progress);
             if (!Regex.IsMatch(output, @"(?im)^\s*(?:Success!\s+App\s+'2394010'\s+(?:fully installed|already up to date)\.?)"))
                 throw new InvalidOperationException("SteamCMD 未确认安装或更新成功。请重试；完成前请勿启动服务器。");
             progress?.Report("正在核对安装清单和 Build ID…");
@@ -285,14 +303,14 @@ public sealed class SteamCmdProvider
         try
         {
             var installed = InspectInstallation(root);
-            if (!IsApproved(root, cmd) || IsUpdatePending(root) || !File.Exists(Exe(cmd)) || GetSteamCmdRoot(root) is not { } bound || !PathEqual(bound, cmd)) return new(installed.BuildId, null, null);
+            if (!IsApproved(root, cmd) || IsUpdatePending(root) || !File.Exists(Exe(cmd)) || GetSteamCmdRoot(root) is not { } bound || !PathSafety.PathsEqual(bound, cmd)) return new(installed.BuildId, null, null);
             string? available;
             try
             {
-                if (_verify) await VerifyValveAsync(Exe(cmd), ct);
-                var output = await _run(cmd, ["+login", "anonymous", "+app_info_update", "1", "+app_info_print", AppId, "+quit"],
+                if (_simulate is null) await VerifyValveAsync(Exe(cmd), ct);
+                var output = await ExecuteAsync(cmd, ["+login", "anonymous", "+app_info_update", "1", "+app_info_print", AppId, "+quit"],
                     TimeSpan.FromMinutes(2), ct);
-                available = ParsePublicBuild(output);
+                available = SteamManifest.ParsePublicBuild(output);
             }
             catch (Exception exception) when (exception is not OperationCanceledException)
             { available = null; }
@@ -301,106 +319,6 @@ public sealed class SteamCmdProvider
             return new(installed.BuildId, available, ulong.Parse(available) > ulong.Parse(installed.BuildId));
         }
         finally { Operations.Release(); }
-    }
-
-    internal static string? ParsePublicBuild(string output)
-    {
-        var start = Regex.Match(output, "(?m)^\\s*\"" + AppId + "\"\\s*\\{");
-        if (!start.Success) return null;
-        Dictionary<string, object>? node = ParseVdf(output[start.Index..], firstOnly: true);
-        foreach (var key in new[] { AppId, "depots", "branches", "public" })
-            node = node?.GetValueOrDefault(key) as Dictionary<string, object>;
-        var value = node?.GetValueOrDefault("buildid") as string;
-        return ulong.TryParse(value, out var id) && id > 0 ? value : null;
-    }
-
-    private static Dictionary<string, object> ParseVdf(string input, bool firstOnly = false)
-    {
-        var tokens = Regex.Matches(input, "\"((?:\\\\.|[^\"\\\\])*)\"|([{}])");
-        var i = 0;
-        Dictionary<string, object> Read(bool nested, int depth)
-        {
-            if (depth > 64) throw new InvalidDataException("Steam 安装清单层级无效。");
-            var result = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
-            while (i < tokens.Count)
-            {
-                var key = tokens[i++];
-                if (nested && key.Value == "}") return result;
-                if (!key.Groups[1].Success || i >= tokens.Count) break;
-                var value = tokens[i++];
-                if (value.Value == "{") result[key.Groups[1].Value] = Read(true, depth + 1);
-                else if (value.Groups[1].Success) result[key.Groups[1].Value] = value.Groups[1].Value;
-                else break;
-                if (!nested && firstOnly) return result;
-            }
-            if (nested) throw new InvalidDataException("Steam 安装清单不完整。");
-            return result;
-        }
-        return Read(false, 0);
-    }
-
-    private static async Task<string> RunAsync(string cmd, IEnumerable<string> args, TimeSpan timeout, CancellationToken ct, IProgress<string>? progress = null)
-    {
-        var settings = new ProcessStartInfo(Exe(cmd)) { WorkingDirectory = cmd, UseShellExecute = false,
-            RedirectStandardOutput = true, RedirectStandardError = true, CreateNoWindow = true };
-        foreach (var arg in args) settings.ArgumentList.Add(arg);
-        if (_unconfirmedPid is { } pid)
-        {
-            try
-            {
-                using var previous = Process.GetProcessById(pid);
-                if (!previous.HasExited) throw new IOException($"SteamCMD 进程 {pid} 尚未退出。");
-            }
-            catch (ArgumentException) { }
-            _unconfirmedPid = null;
-        }
-        using var process = Process.Start(settings) ?? throw new InvalidOperationException("无法启动 SteamCMD。");
-        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        deadline.CancelAfter(timeout);
-        var stdout = ReadTailAsync(process.StandardOutput, deadline.Token, progress);
-        var stderr = ReadTailAsync(process.StandardError, deadline.Token);
-        try
-        {
-            await process.WaitForExitAsync(deadline.Token);
-            var output = await stdout;
-            var errors = await stderr;
-            if (process.ExitCode != 0) throw new InvalidOperationException($"SteamCMD 退出代码 {process.ExitCode}。");
-            return output + "\n" + errors;
-        }
-        catch (OperationCanceledException)
-        {
-            try { if (!process.HasExited) process.Kill(entireProcessTree: true); }
-            catch (InvalidOperationException) { } catch (System.ComponentModel.Win32Exception) { }
-            using var stop = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-            try { await process.WaitForExitAsync(stop.Token); }
-            catch (OperationCanceledException)
-            {
-                _unconfirmedPid = process.Id;
-                throw new IOException($"SteamCMD 进程 {process.Id} 尚未退出，请检查进程后重试。");
-            }
-            try { await Task.WhenAll(stdout, stderr); } catch (OperationCanceledException) { }
-            ct.ThrowIfCancellationRequested();
-            throw new TimeoutException("SteamCMD 等待超时。");
-        }
-    }
-
-    private static async Task<string> ReadTailAsync(StreamReader reader, CancellationToken ct, IProgress<string>? progress = null)
-    {
-        const int max = 1024 * 1024;
-        var text = new System.Text.StringBuilder();
-        var buffer = new char[4096];
-        int count;
-        while ((count = await reader.ReadAsync(buffer.AsMemory(), ct)) > 0)
-        {
-            text.Append(buffer, 0, count);
-            if (progress is not null)
-            {
-                var match = Regex.Match(new string(buffer, 0, count), @"progress:\s*(\d{1,3}(?:\.\d+)?)", RegexOptions.IgnoreCase);
-                if (match.Success) progress.Report($"SteamCMD · 当前阶段进度 {match.Groups[1].Value}%");
-            }
-            if (text.Length > max) text.Remove(0, text.Length - max);
-        }
-        return text.ToString();
     }
 
     private static void RequireStopped(string root)
@@ -415,7 +333,7 @@ public sealed class SteamCmdProvider
             path.Split(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Any(part => part.StartsWith('+')))
             throw new ArgumentException("请输入完整的本地 Windows 目录。");
         var root = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
-        if (root.StartsWith(@"\\", StringComparison.Ordinal) || PathEqual(root, Path.GetPathRoot(root)!))
+        if (root.StartsWith(@"\\", StringComparison.Ordinal) || PathSafety.PathsEqual(root, Path.GetPathRoot(root)!))
             throw new ArgumentException("不能使用网络目录或磁盘根目录。");
         for (string? part = root; part is not null; part = Path.GetDirectoryName(part))
         {
@@ -431,10 +349,8 @@ public sealed class SteamCmdProvider
     {
         var a = Root(cmd, tool: true);
         var b = Root(server);
-        if (PathEqual(a, b) || b.StartsWith(a + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) ||
-            a.StartsWith(b + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+        if (PathSafety.Overlaps(a, b))
             throw new ArgumentException("SteamCMD 与 PalServer 必须使用不同、互不包含的目录。");
         return (a, b);
     }
-    private static bool PathEqual(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
 }

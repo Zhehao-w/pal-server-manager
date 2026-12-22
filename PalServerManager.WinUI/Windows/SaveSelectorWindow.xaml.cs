@@ -54,7 +54,7 @@ public sealed partial class SaveSelectorWindow : Window
         _appWindow = AppWindow.GetFromWindowId(windowId);
         WindowPlacement.ConfigureTitleBar(_appWindow.TitleBar);
         WindowPlacement.CenterOnPrimaryDisplay(_appWindow, windowId, 940, 700);
-        WindowPlacement.Fit(_appWindow, RootGrid, Viewport, ContentGrid, 880, 500);
+        WindowPlacement.Fit(_appWindow, RootGrid, Viewport, ContentGrid, 640, 526);
 
         ViewModel.ConfirmAsync = ShowConfirmationAsync;
         ViewModel.ChooseBackupAsync = backups => ManagerDialogs.ChooseBackupAsync(
@@ -94,14 +94,23 @@ public sealed partial class SaveSelectorWindow : Window
         finally { ViewModel.IsBusy = false; }
     }
 
-    private async void CheckStartupConfiguration_Click(object sender, RoutedEventArgs e)
+    private void CopyWorldUid_Click(object sender, RoutedEventArgs e)
     {
-        if (ViewModel.IsBusy || sender is not Button button || !button.IsEnabled) return;
-        button.IsEnabled = false;
-        try { await ServerConfigurationDialog.ShowAsync(RootGrid.XamlRoot, _manager); }
-        catch { ViewModel.Feedback = "无法完成配置检查，请确认 PalServer 文件仍可访问。"; }
-        finally { button.IsEnabled = true; }
+        if (ViewModel.SelectedSave is not { } save) return;
+        ViewModel.Feedback = ManagerDialogs.CopyText(save.WorldUid) ? $"已复制 {save.Tag} 的世界 UID。" : save.WorldUid;
     }
+
+    private async void CheckStartupConfiguration_Click(object sender, RoutedEventArgs e) =>
+        await OpenSettingsAsync(() => ServerConfigurationDialog.ShowAsync(RootGrid.XamlRoot, _manager));
+
+    private async void LaunchOptions_Click(object sender, RoutedEventArgs e) =>
+        await OpenSettingsAsync(() => SteamServerDialogs.LaunchOptionsAsync(RootGrid.XamlRoot, _serverRoot));
+
+    private async void Diagnostics_Click(object sender, RoutedEventArgs e) =>
+        await OpenSettingsAsync(() => SteamServerDialogs.DiagnosticsAsync(RootGrid.XamlRoot, _manager, _serverRoot));
+
+    private async void BackupSpace_Click(object sender, RoutedEventArgs e) =>
+        await OpenSettingsAsync(() => SteamServerDialogs.BackupSpaceAsync(RootGrid.XamlRoot, _manager.Backups));
 
     public Task<StartupChoice?> ShowAsync()
     {
@@ -237,7 +246,7 @@ public sealed partial class SaveSelectorWindow : Window
             await empty.ShowAsync();
             return [];
         }
-        var list = new ListView { MinWidth = 620, MaxHeight = 360, SelectionMode = ListViewSelectionMode.Multiple };
+        var list = new ListView { MinWidth = 0, MaxHeight = 360, SelectionMode = ListViewSelectionMode.Multiple };
         foreach (var world in valid)
             list.Items.Add(new ListViewItem { Tag = world,
                 Content = new TextBlock { Text = $"{world.FolderName}   ·   {world.WorldUid}", TextTrimming = TextTrimming.CharacterEllipsis } });
@@ -246,7 +255,7 @@ public sealed partial class SaveSelectorWindow : Window
             {
                 new TextBlock { Text = $"找到 {valid.Length} 个可导入世界。可多选；只扫描所选目录及其直接子目录。", TextWrapping = TextWrapping.Wrap }, list
             } }, PrimaryButtonText = "继续", IsPrimaryButtonEnabled = false, CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.Close, MinWidth = 650 };
+            DefaultButton = ContentDialogButton.Close, MinWidth = Math.Min(650, RootGrid.ActualWidth - 60) };
         list.SelectionChanged += (_, _) => dialog.IsPrimaryButtonEnabled = list.SelectedItems.Count > 0;
         return await dialog.ShowAsync() == ContentDialogResult.Primary
             ? list.SelectedItems.Cast<ListViewItem>().Select(item => (WorldObservation)item.Tag).ToArray() : [];
@@ -290,7 +299,7 @@ public sealed partial class SaveSelectorWindow : Window
 
     private async Task<WorldObservation?> ShowDiscoveryAsync(WorldDiscoveryReport report)
     {
-        var list = new ListView { MinWidth = 790, MaxHeight = 390, SelectionMode = ListViewSelectionMode.Single };
+        var list = new ListView { MinWidth = 0, MaxHeight = 390, SelectionMode = ListViewSelectionMode.Single };
         foreach (var observation in report.Worlds)
         {
             var status = observation.Status switch
@@ -339,7 +348,7 @@ public sealed partial class SaveSelectorWindow : Window
             IsSecondaryButtonEnabled = false,
             CloseButtonText = "关闭",
             DefaultButton = ContentDialogButton.Close,
-            MinWidth = 830
+            MinWidth = Math.Min(830, RootGrid.ActualWidth - 60)
         };
         list.SelectionChanged += (_, _) => dialog.IsSecondaryButtonEnabled =
             (list.SelectedItem as ListViewItem)?.Tag is WorldObservation { CanImport: true };

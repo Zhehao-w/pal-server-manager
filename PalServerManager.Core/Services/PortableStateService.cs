@@ -1,3 +1,5 @@
+using static HaoHaoTianTian.PalHR.Services.PathSafety;
+using static HaoHaoTianTian.PalHR.Services.FileTreeService;
 using System.Security.Cryptography;
 using System.Text.Json;
 using HaoHaoTianTian.PalHR.Models;
@@ -379,46 +381,4 @@ public sealed class PortableStateService(AppPaths legacyPaths)
             a.Files.Where(file => !ignoreStartupLog || !PathComparer.Equals(file.Name, startupLog))
                 .SequenceEqual(b.Files.Where(file => !ignoreStartupLog || !PathComparer.Equals(file.Name, startupLog)));
     }
-
-    private static void RejectReparseTree(string root) { foreach (var _ in Walk(root)) { } }
-
-    private static IEnumerable<(string Path, bool IsDirectory)> Walk(string root)
-    {
-        RejectReparse(root);
-        var pending = new Stack<string>();
-        pending.Push(root);
-        while (pending.TryPop(out var folder))
-        {
-            RejectReparse(folder);
-            foreach (var path in Directory.EnumerateFileSystemEntries(folder))
-            {
-                var attributes = File.GetAttributes(path);
-                if ((attributes & FileAttributes.ReparsePoint) != 0)
-                    throw new InvalidOperationException("数据目录包含链接或重解析点。");
-                bool directory = (attributes & FileAttributes.Directory) != 0;
-                if (directory) pending.Push(path);
-                yield return (path, directory);
-            }
-        }
-    }
-
-    private static void RejectReparse(string path)
-    {
-        for (string? current = Normalize(path); current is not null; current = Path.GetDirectoryName(current))
-        {
-            try
-            {
-                if ((File.GetAttributes(current) & FileAttributes.ReparsePoint) != 0)
-                    throw new InvalidOperationException("管理数据路径包含链接或重解析点。");
-            }
-            catch (FileNotFoundException) { }
-            catch (DirectoryNotFoundException) { }
-        }
-    }
-
-    private static string Normalize(string path) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
-    private static bool Under(string path, string parent) => PathComparer.Equals(path, parent) ||
-        path.StartsWith(Path.EndsInDirectorySeparator(parent) ? parent : parent + Path.DirectorySeparatorChar,
-            StringComparison.OrdinalIgnoreCase);
-    private static bool Overlaps(string one, string two) => Under(Normalize(one), Normalize(two)) || Under(Normalize(two), Normalize(one));
 }

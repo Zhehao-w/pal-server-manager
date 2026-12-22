@@ -14,6 +14,9 @@ namespace HaoHaoTianTian.PalHR.Windows;
 public sealed class ServerSetupWindow : Window
 {
     private readonly AppPaths _appPaths;
+    private readonly TextBlock _heading = new() { Text = "服务器管理", FontSize = 24, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold };
+    private readonly TextBlock _intro = DataLocationDialog.Line("");
+    private readonly Border _checks;
     private readonly Button _tool = new() { Content = "管理 SteamCMD…", Style = Style("CompactPalButtonStyle") };
     private readonly Button _initialize = new() { Content = "初始化服务器…", Style = Style("CompactPalButtonStyle") };
     private readonly Button _steamAction = new() { Content = "安装 PalServer…", Style = Style("CompactPalButtonStyle") };
@@ -81,10 +84,8 @@ public sealed class ServerSetupWindow : Window
         root.Children.Add(titleBar);
         SetTitleBar(titleBar);
 
-        var heading = new StackPanel { Spacing = 5 };
-        heading.Children.Add(new TextBlock { Text = "连接 PalServer", FontSize = 23, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
-        heading.Children.Add(DataLocationDialog.Line("核对服务器、当前世界和启动配置。接管只建立管理器数据，不启动服务器，也不修改游戏存档。"));
-        _panel.Children.Add(heading);
+        _panel.Children.Add(_heading);
+        _panel.Children.Add(_intro);
 
         var browse = new Button { Content = "选择 PalServer.exe", Style = Style("CompactPalButtonStyle") };
         var detect = new Button { Content = "自动发现", Style = Style("CompactPalButtonStyle") };
@@ -100,10 +101,10 @@ public sealed class ServerSetupWindow : Window
         steamButtons.Children.Add(install);
         steamButtons.Children.Add(_tool);
         steamButtons.Children.Add(_steamAction);
-        _panel.Children.Add(Step("1  选择已有服务器", _servers, _candidates, _registryButtons, _managementButtons));
+        _panel.Children.Add(Step("已有服务器", _servers, _candidates, _registryButtons, _managementButtons));
         _panel.Children.Add(Step("安装与迁移 · SteamCMD", _steamState, steamButtons, _initialize));
-        _panel.Children.Add(Step("2  当前世界", _status, _summary));
-        _panel.Children.Add(Step("3  启动配置", _configStatus, _checkConfig));
+        _checks = Step("接入检查", _status, _summary, _configStatus, _checkConfig);
+        _panel.Children.Add(_checks);
 
         var footer = new StackPanel { Padding = new Thickness(20, 8, 20, 12), Spacing = 6,
             Background = Brush("PalTitleBarBrush") };
@@ -120,7 +121,7 @@ public sealed class ServerSetupWindow : Window
         root.Children.Add(footer);
         root.SizeChanged += (_, args) =>
         {
-            var narrow = args.NewSize.Width < 550;
+            var narrow = args.NewSize.Width < 580;
             steamButtons.Orientation = _registryButtons.Orientation = _managementButtons.Orientation = narrow ? Orientation.Vertical : Orientation.Horizontal;
             actions.Orientation = args.NewSize.Width < 340 ? Orientation.Vertical : Orientation.Horizontal;
         };
@@ -157,31 +158,7 @@ public sealed class ServerSetupWindow : Window
         Closed += (_, _) => _completion.TrySetResult(null);
         _servers.SelectionChanged += async (_, _) => await RunAsync(PersistSelectionAndAssessAsync);
         _candidates.SelectionChanged += async (_, _) => await RunAsync(SelectCandidateAsync);
-        detect.Click += async (_, _) => await RunAsync(async () =>
-        {
-            _candidates.Items.Clear();
-            foreach (var rootPath in new ServerDiscoveryService().AutoDetect()) _candidates.Items.Add(rootPath);
-            _candidates.Visibility = _candidates.Items.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-            if (_document.Servers.Count > 0)
-            {
-                if (_candidates.Items.Count == 1) _candidates.SelectedIndex = 0;
-                await AssessSelectedAsync();
-                return;
-            }
-            if (_candidates.Items.Count == 1)
-            {
-                _candidates.SelectedIndex = 0;
-                await SelectCandidateAsync();
-                return;
-            }
-            _pendingRoot = null;
-            RefreshSteamAction(null);
-            _status.Text = _candidates.Items.Count == 0 ? "常见 Steam 位置中没有找到可用 PalServer。请选择 PalServer.exe。" : "请选择发现的 PalServer 安装。";
-            _summary.Text = "";
-            _attach.Visibility = _refresh.Visibility = Visibility.Collapsed;
-            _attach.IsEnabled = _checkConfig.IsEnabled = false;
-            _configStatus.Text = "等待选择服务器。";
-        });
+        detect.Click += async (_, _) => await RunAsync(DetectAsync);
         browse.Click += async (_, _) => await RunAsync(async () =>
         {
             var path = await PickExeAsync();
@@ -290,7 +267,45 @@ public sealed class ServerSetupWindow : Window
         });
     }
 
-    public Task<RegisteredServer?> ShowAsync() { Activate(); _ = RunAsync(RefreshAsync); return _completion.Task; }
+    public Task<RegisteredServer?> ShowAsync()
+    {
+        Activate();
+        _ = RunAsync(async () =>
+        {
+            await RefreshAsync();
+            if (_document.Servers.Count == 0) await DetectAsync();
+        });
+        return _completion.Task;
+    }
+
+    private async Task DetectAsync()
+    {
+        _candidates.Items.Clear();
+        foreach (var rootPath in await Task.Run(new ServerDiscoveryService().AutoDetect)) _candidates.Items.Add(rootPath);
+        _candidates.Visibility = _candidates.Items.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (_document.Servers.Count > 0)
+        {
+            _useDetected.Visibility = _candidates.Visibility;
+            if (_candidates.Items.Count == 1) _candidates.SelectedIndex = 0;
+            if (_candidates.Items.Count == 0) _feedback.Text = "没有找到其他服务器，请手动选择 PalServer.exe。";
+            await AssessSelectedAsync();
+            return;
+        }
+        if (_candidates.Items.Count == 1)
+        {
+            _candidates.SelectedIndex = 0;
+            await SelectCandidateAsync();
+            return;
+        }
+        _pendingRoot = null;
+        RefreshSteamAction(null);
+        _feedback.Text = _candidates.Items.Count == 0 ? "常见 Steam 位置中未发现已有服务器。可以安装新服务器或手动选择 PalServer.exe。" : "请选择发现的 PalServer 安装。";
+        _summary.Text = "";
+        _attach.Visibility = _refresh.Visibility = Visibility.Collapsed;
+        _attach.IsEnabled = _checkConfig.IsEnabled = false;
+        _configStatus.Text = "等待选择服务器。";
+    }
+
     public void Dismiss() => Close();
 
     private void ServerSetupWindow_Closing(AppWindow sender, AppWindowClosingEventArgs args)
@@ -335,10 +350,13 @@ public sealed class ServerSetupWindow : Window
         var index = _document.Servers.FindIndex(server => server.Id == _document.SelectedServerId);
         _servers.SelectedIndex = index;
         var firstRun = _document.Servers.Count == 0;
+        _heading.Text = firstRun ? "开始管理 PalServer" : "服务器管理";
+        _intro.Text = firstRun ? "选择已有服务器直接接入，或迁移到 SteamCMD。初次开服可直接安装新服务器。"
+            : "选择一台服务器核对世界与配置。接入只建立管理记录，保留游戏文件。";
         _servers.Visibility = firstRun ? Visibility.Collapsed : Visibility.Visible;
         _relocate.Visibility = _remove.Visibility = firstRun ? Visibility.Collapsed : Visibility.Visible;
-        _useDetected.Visibility = firstRun ? Visibility.Collapsed : Visibility.Visible;
-        _candidates.Visibility = firstRun && _candidates.Items.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        _useDetected.Visibility = firstRun || _candidates.Items.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+        _candidates.Visibility = _candidates.Items.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
         await AssessSelectedAsync();
     }
 
@@ -406,6 +424,7 @@ public sealed class ServerSetupWindow : Window
 
     private void RefreshSteamAction(string? path)
     {
+        _checks.Visibility = path is null ? Visibility.Collapsed : Visibility.Visible;
         var bound = path is not null && SteamCmdProvider.HasBinding(path);
         var retry = path is not null && SteamCmdProvider.IsUpdatePending(path);
         _tool.Content = bound ? "重新定位 SteamCMD…" : "管理 SteamCMD…";
@@ -461,19 +480,8 @@ public sealed class ServerSetupWindow : Window
         return (await picker.PickSingleFileAsync())?.Path;
     }
 
-    private async Task<bool> ConfirmAsync(string title, string message)
-    {
-        var dialog = new ContentDialog
-        {
-            Title = title,
-            Content = new TextBlock { Text = message, TextWrapping = TextWrapping.Wrap, MaxWidth = 520, Foreground = Brush("PalTextBrush") },
-            PrimaryButtonText = "确认",
-            CloseButtonText = "取消",
-            DefaultButton = ContentDialogButton.Close,
-            XamlRoot = _panel.XamlRoot
-        };
-        return await dialog.ShowAsync() == ContentDialogResult.Primary;
-    }
+    private Task<bool> ConfirmAsync(string title, string message) =>
+        ManagerDialogs.ConfirmAsync(_panel.XamlRoot, title, message);
 
     private async Task RunAsync(Func<Task> action)
     {

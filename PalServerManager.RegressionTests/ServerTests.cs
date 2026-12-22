@@ -67,6 +67,13 @@ internal static partial class RegressionCases
         handler.Payload = """{"version":"v1.1.0","servername":"test","worldguid":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}""";
         Equal("v1.1.0", (await rest.GetInfoAsync()).Version);
         await ThrowsAsync<InvalidOperationException>(() => rest.RequireWorldAsync(new string('B', 32), default));
+        if (OperatingSystem.IsWindows())
+        {
+            using var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+            listener.Start();
+            var port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+            Equal(Environment.ProcessId, RestListener.Owners(port).Single());
+        }
         RestListener.RequireUniqueOwner([42], [42, 43]);
         foreach (int[] owners in new int[][] { [], [41], [41, 42] })
             await ThrowsAsync<IOException>(() => new PalRestApiService(paths, http,
@@ -205,6 +212,9 @@ internal static partial class RegressionCases
 
     internal static Task AtomicJsonAsync() => InTempAsync(async root =>
     {
+        Throws<InvalidOperationException>(() => PathSafety.RequireChildName(".."));
+        Throws<InvalidOperationException>(() => PathSafety.RequireInside(root, root + Path.DirectorySeparatorChar));
+        True(!PathSafety.Overlaps(Path.Combine(root, "game"), Path.Combine(root, "game2")), "prefix collision");
         var service = new SafeFileService(); var path = Path.Combine(root, "state.json");
         await service.WriteJsonAsync(path, new { value = 1 });
         Equal(1, JsonDocument.Parse(await File.ReadAllTextAsync(path)).RootElement.GetProperty("value").GetInt32());

@@ -24,7 +24,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private ServerProcessSnapshot? _previousProcess;
     private DateTimeOffset? _previousProcessAt;
     private DateTimeOffset _nextProcess;
-    private DateTimeOffset _nextInfo;
     private DateTimeOffset _nextMetrics;
     private DateTimeOffset _nextPlayers;
     private DateTimeOffset _nextDisk;
@@ -122,7 +121,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         try
         {
             await ReloadAsync(token);
-            StatusMessage = IsServerRunning ? "服务器状态已连接。" : "服务器当前未运行。";
+            if (_infoFailures == 0) StatusMessage = IsServerRunning ? "服务器状态已连接。" : "服务器当前未运行。";
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception exception)
@@ -150,6 +149,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         try
         {
             var saved = await _settings.LoadAsync(token);
+            ExitAfterStop = saved.ExitAfterStop;
             IdleShutdownEnabled = saved.IdleShutdownEnabled;
             IdleShutdownMinutes = saved.IdleShutdownMinutes;
             IdleShutdownPowerOff = false;
@@ -158,7 +158,15 @@ public partial class MainViewModel : ObservableObject, IDisposable
         finally { _initializingSettings = false; }
     }
 
-    public Task StartUpdatedServerAsync() => RunOperationAsync("启动更新后的服务器", _manager.StartActiveAsync);
+    [ObservableProperty] public partial bool ExitAfterStop { get; set; }
+    partial void OnExitAfterStopChanged(bool value)
+    {
+        if (_settingsReady && !_initializingSettings) _ = PersistSettingsAsync();
+    }
+
+    public IReadOnlyList<SaveSlot> Worlds => _registry?.Slots ?? [];
+    public Task StartWorldAsync(int? slotId = null) =>
+        RunOperationAsync("启动服务器", ct => slotId is int id ? _manager.SwitchAndStartAsync(id, ct) : _manager.StartActiveAsync(ct));
 
     public async Task ExecuteStartupChoiceAsync(StartupChoice choice)
     {
@@ -188,7 +196,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         if (IsBusy) return;
         IsBusy = true;
         OperationFailed = false;
-        try { await ReloadAsync(); StatusMessage = "状态已刷新。"; }
+        try { await ReloadAsync(); if (_infoFailures == 0) StatusMessage = "状态已刷新。"; }
         catch (Exception error) { ShowError($"刷新失败：{error.Message}"); }
         finally { IsBusy = false; }
     }
@@ -218,19 +226,19 @@ public partial class MainViewModel : ObservableObject, IDisposable
 
     [RelayCommand]
     private Task SaveStopAsync() => StopAndCloseAsync("保存并关服",
-        "将保存世界并广播，10 秒后关服。成功后管理器也会退出。",
+        "将保存世界并广播，10 秒后关服。",
         token => _manager.SaveAndStopAsync(false, token));
 
     [RelayCommand]
     private Task ForceStopAsync() => StopAndCloseAsync("不保存强制关服",
-        "将立即结束服务器进程。上次保存后的进度可能永久丢失，管理器也会退出。",
+        "将立即结束服务器进程。上次保存后的进度可能永久丢失。",
         _manager.ForceStopAsync);
 
     private async Task StopAndCloseAsync(string action, string warning, Func<CancellationToken, Task> stop)
     {
         if (!CanOperate || !await Confirm(action, $"当前世界：{ActiveSave} · 在线 {PlayerCount}\n\n{warning}")) return;
         ClearSchedule();
-        if (await RunOperationAsync(action, stop, refreshAfterOperation: false))
+        if (await RunOperationAsync(action, stop) && ExitAfterStop)
             RequestClose?.Invoke(this, EventArgs.Empty);
     }
 

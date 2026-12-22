@@ -177,6 +177,7 @@ public partial class MainViewModel
         {
             await _settings.SaveAsync(new ManagerSettings
             {
+                ExitAfterStop = ExitAfterStop,
                 IdleShutdownEnabled = IdleShutdownEnabled,
                 IdleShutdownMinutes = (int)Math.Clamp(Math.Round(IdleShutdownMinutes), 1, 1440)
             }, _lifetime.Token);

@@ -9,6 +9,7 @@ public sealed record SaveSlotDisplay(
     string Players,
     string Updated)
 {
+    public string ShortUid => WorldUid.Length <= 10 ? WorldUid : $"{WorldUid[..4]}…{WorldUid[^4..]}";
     public string LastVersion { get; init; } = "版本未记录";
 }
 

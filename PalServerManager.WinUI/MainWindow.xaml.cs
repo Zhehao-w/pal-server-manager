@@ -42,7 +42,7 @@ public sealed partial class MainWindow : Window
         _appWindow = AppWindow.GetFromWindowId(windowId);
         WindowPlacement.ConfigureTitleBar(_appWindow.TitleBar);
         WindowPlacement.CenterOnPrimaryDisplay(_appWindow, windowId, 1040, 850);
-        WindowPlacement.Fit(_appWindow, RootGrid, Viewport, Dashboard, 980, 680);
+        WindowPlacement.Fit(_appWindow, RootGrid, Viewport, Dashboard, 640, 664);
 
         ViewModel.ConfirmAsync = ShowConfirmationAsync;
         ViewModel.ChooseBackupAsync = (backups, running) => ManagerDialogs.ChooseBackupAsync(
@@ -75,6 +75,8 @@ public sealed partial class MainWindow : Window
         if (!ExtendsContentIntoTitleBar || AppTitleBar.XamlRoot is null) return;
         var scale = AppTitleBar.XamlRoot.RasterizationScale;
         if (scale <= 0) return;
+        AuthorLabel.Visibility = AppTitleBar.ActualWidth >= 940 ? Visibility.Visible : Visibility.Collapsed;
+        RefreshTime.Visibility = AppTitleBar.ActualWidth >= 820 ? Visibility.Visible : Visibility.Collapsed;
         TitleBarRightInsetColumn.Width = new GridLength(_appWindow.TitleBar.RightInset / scale);
     }
 
@@ -165,7 +167,7 @@ public sealed partial class MainWindow : Window
         {
             start = await SteamServerDialogs.UpdateAsync(RootGrid.XamlRoot, _serverRoot, _manager, _steamNotice.Refresh);
         });
-        if (start) await ViewModel.StartUpdatedServerAsync();
+        if (start) await ViewModel.StartWorldAsync();
         else await ViewModel.RefreshCommand.ExecuteAsync(null);
     }
 
@@ -181,24 +183,59 @@ public sealed partial class MainWindow : Window
         finally { ViewModel.IsBusy = false; }
     }
 
-    private async void CheckStartupConfiguration_Click(object sender, RoutedEventArgs e)
+    private async void CheckStartupConfiguration_Click(object sender, RoutedEventArgs e) =>
+        await OpenSettingsAsync(() => ServerConfigurationDialog.ShowAsync(RootGrid.XamlRoot, _manager));
+
+    private async void LaunchOptions_Click(object sender, RoutedEventArgs e) =>
+        await OpenSettingsAsync(() => SteamServerDialogs.LaunchOptionsAsync(RootGrid.XamlRoot, _serverRoot));
+
+    private async void Diagnostics_Click(object sender, RoutedEventArgs e) =>
+        await OpenSettingsAsync(() => SteamServerDialogs.DiagnosticsAsync(RootGrid.XamlRoot, _manager, _serverRoot));
+
+    private async void BackupSpace_Click(object sender, RoutedEventArgs e) =>
+        await OpenSettingsAsync(() => SteamServerDialogs.BackupSpaceAsync(RootGrid.XamlRoot, _manager.Backups));
+
+    public Visibility Running(bool running) => running ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility Stopped(bool running) => Running(!running);
+
+    private async void Start_Click(object sender, RoutedEventArgs e)
     {
-        if (ViewModel.IsBusy || sender is not Button button || !button.IsEnabled) return;
-        button.IsEnabled = false;
-        try { await ServerConfigurationDialog.ShowAsync(RootGrid.XamlRoot, _manager); }
-        catch { ViewModel.StatusMessage = "无法完成配置检查，请确认 PalServer 文件仍可访问。"; }
-        finally { button.IsEnabled = true; }
+        if (!ViewModel.IsServerRunning) await ViewModel.StartWorldAsync();
     }
 
-    public InfoBarSeverity FeedbackSeverity(bool failed) =>
-        failed ? InfoBarSeverity.Error : InfoBarSeverity.Informational;
+    private async void ChooseWorld_Click(object sender, RoutedEventArgs e)
+    {
+        int? id = null;
+        await OpenSettingsAsync(async () =>
+        {
+            var list = new ListView { MaxHeight = 340, SelectionMode = ListViewSelectionMode.Single };
+            foreach (var world in ViewModel.Worlds)
+                list.Items.Add(new ListViewItem { Content = $"{world.Id} · {world.Tag}", Tag = world.Id });
+            var dialog = new ContentDialog { XamlRoot = RootGrid.XamlRoot, Title = "选择要启动的世界",
+                PrimaryButtonText = "启动所选世界", CloseButtonText = "取消", Content = list, IsPrimaryButtonEnabled = false };
+            list.SelectionChanged += (_, _) => dialog.IsPrimaryButtonEnabled = list.SelectedIndex >= 0;
+            if (await dialog.ShowAsync() == ContentDialogResult.Primary && list.SelectedItem is ListViewItem item) id = (int)item.Tag;
+        });
+        if (id.HasValue && !ViewModel.IsServerRunning) await ViewModel.StartWorldAsync(id);
+    }
+
+    private void Actions_SizeChanged(object sender, SizeChangedEventArgs args)
+    {
+        var grid = (Grid)sender;
+        var compact = args.NewSize.Width < 746;
+        for (int i = 3; i < 6; i++)
+            grid.ColumnDefinitions[i].Width = compact ? new GridLength(0) : new GridLength(1, GridUnitType.Star);
+        foreach (FrameworkElement item in grid.Children)
+        {
+            var index = Grid.GetColumn(item) + 3 * Grid.GetRow(item);
+            Grid.SetRow(item, compact ? index / 3 : 0);
+            Grid.SetColumn(item, compact ? index % 3 : index);
+        }
+    }
 
     private void CopyUid_Click(object sender, RoutedEventArgs e)
     {
-        var package = new global::Windows.ApplicationModel.DataTransfer.DataPackage();
-        package.SetText(ViewModel.WorldUid);
-        global::Windows.ApplicationModel.DataTransfer.Clipboard.SetContent(package);
-        ViewModel.StatusMessage = "存档 UID 已复制。";
+        ViewModel.StatusMessage = ManagerDialogs.CopyText(ViewModel.WorldUid) ? "存档 UID 已复制。" : ViewModel.WorldUid;
     }
 
     private static Brush Brush(string key) => (Brush)Application.Current.Resources[key];

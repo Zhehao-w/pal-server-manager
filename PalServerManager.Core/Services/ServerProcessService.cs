@@ -71,7 +71,7 @@ public sealed class ServerProcessService(PalContext context, LoggingService log)
         public void Dispose() => Root?.Dispose();
     }
 
-    internal async Task StartAsync(Launch launch, CancellationToken cancellationToken)
+    internal async Task StartAsync(Launch launch, CancellationToken cancellationToken, bool firstRun = false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         if (SteamCmdProvider.IsUpdatePending(context.ServerPaths.ServerRoot))
@@ -82,11 +82,11 @@ public sealed class ServerProcessService(PalContext context, LoggingService log)
         {
             WorkingDirectory = context.ServerPaths.ServerRoot,
             UseShellExecute = false,
-            WindowStyle = ProcessWindowStyle.Hidden
+            WindowStyle = firstRun ? ProcessWindowStyle.Normal : ProcessWindowStyle.Hidden
         };
         foreach (var argument in SteamServerOptions.Read(context.ServerPaths)) startInfo.ArgumentList.Add(argument);
         launch.Root = Process.Start(startInfo) ?? throw new InvalidOperationException("无法启动 PalServer。");
-        await log.WriteAsync("Starting PalServer...", cancellationToken);
+        if (!firstRun) await log.WriteAsync("Starting PalServer...", cancellationToken);
 
         var deadline = DateTimeOffset.UtcNow.AddSeconds(30);
         while (DateTimeOffset.UtcNow < deadline)

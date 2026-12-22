@@ -93,8 +93,10 @@ public static class WorldSettingsEditorDialog
             try { return ReadControls([definition], controls)[definition.Key]; }
             catch (InvalidOperationException) { return "\0"; }
         }
+        var populating = false;
         void Refresh()
         {
+            if (populating) return;
             var changed = 0;
             var shown = 0;
             foreach (var group in items.GroupBy(item => item.Section))
@@ -133,18 +135,25 @@ public static class WorldSettingsEditorDialog
                 case ComboBox c: c.SelectionChanged += (_, _) => Refresh(); break;
             }
         }
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(search, "搜索设置名称或 INI 键");
         search.TextChanged += (_, _) => Refresh();
         filter.SelectionChanged += (_, _) => Refresh();
         changedOnly.Checked += (_, _) => Refresh();
         changedOnly.Unchecked += (_, _) => Refresh();
         Refresh();
 
+        void LoadBatch()
+        {
+            populating = true;
+            try { PopulateControls(WorldSettingsService.ProfileDefinitions, values, controls); }
+            finally { populating = false; Refresh(); }
+        }
         defaultsButton.Click += async (_, _) =>
         {
             try
             {
                 values = await service.GetDefaultValuesAsync();
-                PopulateControls(WorldSettingsService.ProfileDefinitions, values, controls);
+                LoadBatch();
                 status.Text = "已载入本机 DefaultPalWorldSettings.ini；点击保存后才会保存到世界设置。";
             }
             catch (Exception exception) { status.Text = $"读取默认值失败：{exception.Message}"; }
@@ -154,7 +163,7 @@ public static class WorldSettingsEditorDialog
             try
             {
                 values = await service.ImportCurrentIniAsync();
-                PopulateControls(WorldSettingsService.ProfileDefinitions, values, controls);
+                LoadBatch();
                 status.Text = "已导入当前 PalWorldSettings.ini；点击保存后才会保存到世界设置。";
             }
             catch (Exception exception) { status.Text = $"导入失败：{exception.Message}"; }

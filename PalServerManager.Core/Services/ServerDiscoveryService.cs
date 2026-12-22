@@ -7,7 +7,7 @@ public sealed class ServerDiscoveryService
     public IReadOnlyList<string> AutoDetect()
     {
         var roots = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var drives = DriveInfo.GetDrives().Where(drive => drive.IsReady).Select(drive => drive.RootDirectory.FullName);
+        var drives = DriveInfo.GetDrives().Where(drive => drive.DriveType is DriveType.Fixed or DriveType.Removable && drive.IsReady).Select(drive => drive.RootDirectory.FullName);
         foreach (var drive in drives)
         {
             foreach (var relative in new[]
