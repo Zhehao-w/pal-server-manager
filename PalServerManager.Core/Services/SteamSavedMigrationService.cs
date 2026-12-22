@@ -12,8 +12,10 @@ public static class SteamDesktopProvenance
     public static bool IsSteamLibraryInstall(string serverRoot)
     {
         for (var directory = new DirectoryInfo(Path.GetFullPath(serverRoot)); directory is not null; directory = directory.Parent)
-            if (directory.Name.Equals("common", StringComparison.OrdinalIgnoreCase) &&
-                directory.Parent?.Name.Equals("steamapps", StringComparison.OrdinalIgnoreCase) == true)
+            if ((directory.Name.Equals("common", StringComparison.OrdinalIgnoreCase) &&
+                directory.Parent?.Name.Equals("steamapps", StringComparison.OrdinalIgnoreCase) == true) ||
+                File.Exists(Path.Combine(directory.FullName, "steam.exe")) ||
+                File.Exists(Path.Combine(directory.FullName, "steamapps", "libraryfolders.vdf")))
                 return true;
         return false;
     }

@@ -266,7 +266,7 @@ public sealed class SteamCmdProvider
 
     private static void RequireStopped(string root)
     {
-        if (File.Exists(Path.Combine(root, "PalServer.exe")) && ServerProcessService.GetSnapshot(new ServerPaths(root)).IsRunning)
+        if (ServerProcessService.GetSnapshot(new ServerPaths(root)).IsRunning)
             throw new InvalidOperationException("请先关闭此 PalServer，再更新服务器文件。");
     }
 
@@ -283,11 +283,8 @@ public sealed class SteamCmdProvider
             try { if ((File.GetAttributes(part) & FileAttributes.ReparsePoint) != 0) throw new IOException("不能使用链接或重定向目录。"); }
             catch (FileNotFoundException) { } catch (DirectoryNotFoundException) { }
         }
-        for (string? part = root; part is not null; part = Path.GetDirectoryName(part))
-            if (File.Exists(Path.Combine(part, "steam.exe")) ||
-                (Path.GetFileName(part).Equals("common", StringComparison.OrdinalIgnoreCase) &&
-                 string.Equals(Path.GetFileName(Path.GetDirectoryName(part)), "steamapps", StringComparison.OrdinalIgnoreCase)))
-                throw new InvalidOperationException("请选择 Steam 客户端库之外的独立目录。");
+        if (SteamDesktopProvenance.IsSteamLibraryInstall(root))
+            throw new InvalidOperationException("请选择 Steam 客户端库之外的独立目录。");
         return root;
     }
 

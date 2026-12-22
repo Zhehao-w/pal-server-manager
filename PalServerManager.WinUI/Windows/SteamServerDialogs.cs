@@ -35,6 +35,9 @@ internal static class SteamServerDialogs
         var progress = new ProgressBar { IsIndeterminate = true, Visibility = Visibility.Collapsed };
         var result = new InfoBar { IsClosable = false, IsOpen = false };
         body.Children.Add(progress);
+        var cancel = Button("取消当前操作");
+        cancel.Visibility = Visibility.Collapsed;
+        body.Children.Add(cancel);
         body.Children.Add(result);
         var hints = new StackPanel { Spacing = 8, Visibility = Visibility.Collapsed };
         body.Children.Add(hints);
@@ -43,14 +46,19 @@ internal static class SteamServerDialogs
             recover is not null ? "重试下载" : source is not null ? "安装并迁移" : "开始安装");
         string? installedRoot = null;
         var busy = false;
+        CancellationTokenSource? active = null;
+        cancel.Click += (_, _) => { cancel.IsEnabled = false; active?.Cancel(); };
         dialog.Closing += (_, args) => { if (busy) args.Cancel = true; };
         dialog.PrimaryButtonClick += async (_, args) =>
         {
             var deferral = args.GetDeferral();
             args.Cancel = true;
+            using var operation = new CancellationTokenSource();
+            active = operation;
             busy = true;
             dialog.IsPrimaryButtonEnabled = false;
-            progress.Visibility = Visibility.Visible;
+            progress.Visibility = cancel.Visibility = Visibility.Visible;
+            cancel.IsEnabled = true;
             result.IsOpen = true;
             result.Severity = InfoBarSeverity.Informational;
             var toolsPath = cmd.Text.Trim();
@@ -65,26 +73,26 @@ internal static class SteamServerDialogs
                 if (recover is null && Directory.Exists(destination.SavedRoot) &&
                     Directory.EnumerateFileSystemEntries(destination.SavedRoot).Any())
                     throw new InvalidOperationException("目标已包含实际存档或配置，未运行 SteamCMD。请选择空目录；若已复制并确认是同一世界，请使用「重新定位」。");
-                var document = await registry.LoadAsync();
+                var document = await registry.LoadAsync(operation.Token);
                 if (document.Servers.Any(item => item.Id != recover?.Id && Overlaps(item.ServerRoot, serverPath)))
                     throw new InvalidOperationException("所选安装位置和已有服务器重叠。请选择另一个独立目录。");
                 if (source is not null)
                 {
                     var oldContext = PalContext.ForRegisteredServer(app, source);
                     new ServerProcessService(oldContext, new LoggingService(oldContext)).RequireStopped();
-                    if (registered && (await new ServerStateService(app, new SafeFileService()).AssessAsync(source)).Kind != ServerStateKind.Ready)
+                    if (registered && (await new ServerStateService(app, new SafeFileService()).AssessAsync(source, operation.Token)).Kind != ServerStateKind.Ready)
                         throw new InvalidOperationException("原有服务的登记状态不完整。请先处理服务器设置，再迁移。");
                 }
                 // Allow reusing the exact newly installed destination after a recoverable migration interruption.
                 // The copy service independently refuses to overwrite nonempty Saved.
                 result.Message = "正在准备 SteamCMD，并下载或验证 PalServer。首次下载可能需要几分钟。";
-                var installation = await provider.InstallOrUpdatePalServerAsync(toolsPath, serverPath);
+                var installation = await provider.InstallOrUpdatePalServerAsync(toolsPath, serverPath, operation.Token);
                 if (source is not null)
                 {
                     result.Message = "正在复制并校验游戏存档和配置。请勿重新开启旧服务器。";
                     var migration = new SteamSavedMigrationService(app);
-                    if (registered) await migration.MigrateRegisteredAsync(registry, source, serverPath);
-                    else await migration.CopySavedAsync(source, serverPath);
+                    if (registered) await migration.MigrateRegisteredAsync(registry, source, serverPath, operation.Token);
+                    else await migration.CopySavedAsync(source, serverPath, operation.Token);
                 }
                 if (source is null && recover is null)
                     await PrepareInitialConfigAsync(serverPath);
@@ -104,6 +112,12 @@ internal static class SteamServerDialogs
                     hints.Children.Add(Card("新路径的防火墙规则", FirewallGuide(serverPath)));
                 hints.Visibility = Visibility.Visible;
             }
+            catch (OperationCanceledException) when (operation.IsCancellationRequested)
+            {
+                result.Severity = InfoBarSeverity.Warning;
+                result.Title = "操作已取消";
+                result.Message = "原服务器和存档未删除。如果下载未完成，可以在相同目录重试。";
+            }
             catch (Exception ex)
             {
                 result.Severity = InfoBarSeverity.Error;
@@ -113,7 +127,8 @@ internal static class SteamServerDialogs
             finally
             {
                 busy = false;
-                progress.Visibility = Visibility.Collapsed;
+                active = null;
+                progress.Visibility = cancel.Visibility = Visibility.Collapsed;
                 dialog.IsPrimaryButtonEnabled = installedRoot is null;
                 cmd.IsEnabled = target.IsEnabled = installedRoot is null && recover is null;
                 deferral.Complete();
@@ -145,6 +160,9 @@ internal static class SteamServerDialogs
         var progress = new ProgressBar { IsIndeterminate = true, Visibility = Visibility.Collapsed };
         var feedback = new InfoBar { IsClosable = false };
         body.Children.Add(progress);
+        var cancel = Button("取消当前操作");
+        cancel.Visibility = Visibility.Collapsed;
+        body.Children.Add(cancel);
         body.Children.Add(feedback);
         body.Children.Add(DataLocationDialog.Line("更新会保存并正常停服，验证当前世界的保护快照后更新游戏文件。完成后保持关服，需你手动启动。"));
         body.Children.Add(new Expander
@@ -157,12 +175,15 @@ internal static class SteamServerDialogs
         var busy = false;
         string? available = null;
         bool complete = false;
+        CancellationTokenSource? active = null;
+        cancel.Click += (_, _) => { cancel.IsEnabled = false; active?.Cancel(); };
         void SetBusy(bool value)
         {
             busy = value;
             check.IsEnabled = !value && !complete;
             dialog.IsPrimaryButtonEnabled = !value && !complete;
-            progress.Visibility = value ? Visibility.Visible : Visibility.Collapsed;
+            progress.Visibility = cancel.Visibility = value ? Visibility.Visible : Visibility.Collapsed;
+            cancel.IsEnabled = value;
         }
         void Present(string title, string message, InfoBarSeverity severity)
         {
@@ -180,10 +201,12 @@ internal static class SteamServerDialogs
                 available = null;
                 return;
             }
+            using var operation = new CancellationTokenSource();
+            active = operation;
             SetBusy(true);
             try
             {
-                var info = await provider.CheckForUpdateAsync(cmd, serverRoot);
+                var info = await provider.CheckForUpdateAsync(cmd, serverRoot, operation.Token);
                 available = info.UpdateAvailable == true ? info.AvailableBuildId : null;
                 versionText.Text = $"已装 {info.InstalledBuildId} · Steam {info.AvailableBuildId ?? "未知"}";
                 if (info.UpdateAvailable == true)
@@ -195,12 +218,18 @@ internal static class SteamServerDialogs
                 SetBusy(false);
                 dialog.IsPrimaryButtonEnabled = info.UpdateAvailable != false;
             }
+            catch (OperationCanceledException) when (operation.IsCancellationRequested)
+            {
+                SetBusy(false);
+                Present("已取消检查", "没有修改服务器。", InfoBarSeverity.Informational);
+            }
             catch (Exception ex)
             {
                 available = null;
                 SetBusy(false);
                 Present("无法读取版本", ex.Message, InfoBarSeverity.Warning);
             }
+            finally { active = null; }
         }
         body.Loaded += async (_, _) => await ReadVersionAsync();
         check.Click += async (_, _) => await ReadVersionAsync();
@@ -208,21 +237,27 @@ internal static class SteamServerDialogs
         {
             var deferral = args.GetDeferral();
             args.Cancel = true;
+            using var operation = new CancellationTokenSource();
+            active = operation;
             SetBusy(true);
             Present("正在更新", "正在处理停服、保护快照及 SteamCMD 更新。请等待完成。", InfoBarSeverity.Informational);
             try
             {
-                var installation = await manager.UpdateSteamServerAsync(cmd, available);
+                var installation = await manager.UpdateSteamServerAsync(cmd, available, operation.Token);
                 complete = true;
                 versionText.Text = $"已确认本地 Build {installation.BuildId}";
                 Present("更新完成", "服务器仍处于关闭状态。准备好后从管理器启动。", InfoBarSeverity.Success);
                 dialog.CloseButtonText = "完成";
             }
+            catch (OperationCanceledException) when (operation.IsCancellationRequested)
+            {
+                Present("已取消更新", "管理器没有自动开服。若下载已开始，完成重试前不能启动。", InfoBarSeverity.Warning);
+            }
             catch (Exception ex)
             {
                 Present("更新未完成", ex.Message + " 管理器没有自动启动服务器。", InfoBarSeverity.Error);
             }
-            finally { SetBusy(false); deferral.Complete(); }
+            finally { active = null; SetBusy(false); deferral.Complete(); }
         };
         await dialog.ShowAsync();
         refreshNotice();
