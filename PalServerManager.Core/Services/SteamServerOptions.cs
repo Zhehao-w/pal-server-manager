@@ -17,8 +17,8 @@ public static class SteamServerOptions
             var pair = arg.Split('=', 2);
             var valid = pair[0].ToLowerInvariant() switch
             {
-                "-port" or "-publicport" => pair.Length == 2 && ushort.TryParse(pair[1], out var port) && port > 0,
-                "-publicip" => pair.Length == 2 && IPAddress.TryParse(pair[1], out _),
+                "-port" or "-publicport" => pair.Length == 2 && pair[1].Length <= 5 && pair[1].All(char.IsAsciiDigit) && ushort.TryParse(pair[1], out var port) && port > 0,
+                "-publicip" => pair.Length == 2 && IsAddress(pair[1]),
                 "-publiclobby" or "-useperfthreads" or "-noasyncloadingthread" or "-usemultithreadfords" => pair.Length == 1,
                 _ => false
             };
@@ -27,20 +27,37 @@ public static class SteamServerOptions
         return args;
     }
 
-    public static string[] Read(ServerPaths paths)
+    private static bool IsAddress(string value) =>
+        IPAddress.TryParse(value, out var address) &&
+        (address.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork
+            ? address.ToString() == value
+            : !value.Contains('%') && !value.Contains('['));
+
+    public static string? ReadText(ServerPaths paths)
     {
         var file = OptionsPath(paths);
-        if (!File.Exists(file)) return [];
+        if (!File.Exists(file)) return null;
         if (new FileInfo(file).Length > 4096 || File.GetAttributes(file).HasFlag(FileAttributes.ReparsePoint))
             throw new InvalidDataException("启动参数文件无效。");
-        return Parse(File.ReadAllText(file));
+        return File.ReadAllText(file);
     }
+
+    public static string[] Read(ServerPaths paths) => Parse(ReadText(paths) ?? "");
+
+    public static Task SaveEditAsync(ServerPaths paths, string? original, string text) =>
+        new SafeFileService().WriteBytesAsync(OptionsPath(paths),
+            System.Text.Encoding.UTF8.GetBytes(string.Join(' ', Parse(text))), beforeCommit: () =>
+            {
+                if (ReadText(paths) != original)
+                    throw new InvalidOperationException("启动参数已被其他程序修改，请关闭后重新打开。");
+            });
 
     public static Task SaveAsync(ServerPaths paths, string text, CancellationToken ct) =>
         new SafeFileService().WriteTextAsync(OptionsPath(paths), string.Join(' ', Parse(text)), cancellationToken: ct);
 
     public static string GamePort(ServerPaths paths) =>
-        Read(paths).FirstOrDefault(arg => arg.StartsWith("-port=", StringComparison.OrdinalIgnoreCase))?[6..] ?? "8211";
+        Read(paths).FirstOrDefault(arg => arg.StartsWith("-port=", StringComparison.OrdinalIgnoreCase)) is { } arg
+            ? arg[6..].TrimStart('0') : "8211";
 
     // Only report a listener when the UDP endpoint belongs to a process from this installation.
     public static async Task<string?> FindListenerAsync(ServerPaths paths)

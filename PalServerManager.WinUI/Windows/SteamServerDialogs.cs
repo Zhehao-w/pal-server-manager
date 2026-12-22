@@ -23,9 +23,9 @@ internal static partial class SteamServerDialogs
             recover?.ServerRoot ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "PalServers", "Palworld"));
         if (recover is not null) cmd.IsEnabled = target.IsEnabled = false;
         TextBox? options = null;
+        (int Worlds, int Players, long Bytes) size = default;
         if (source is not null)
         {
-            (int Worlds, int Players, long Bytes) size = default;
             if (!await ManagerDialogs.ShowProgressAsync(xaml, "统计迁移内容", async (_, ct) =>
             {
                 size = await Task.Run(() => SteamSavedMigrationService.Estimate(new ServerPaths(source.ServerRoot), ct), ct);
@@ -87,10 +87,10 @@ internal static partial class SteamServerDialogs
             }, "\n下载中断时可在相同目录重试。");
             if (!ok) continue;
             var finish = Body();
-            finish.Children.Add(Card($"Build {installed!.BuildId} · 已停服", game));
+            var ready = await VerifyResultAsync(finish, paths, installed!, source is null && recover is null);
             if (source is not null)
             {
-                finish.Children.Add(Card("迁移校验通过", "旧副本已保留。请只启动新服，核对世界、玩家进度及端口，再保存重启并测试连接。"));
+                finish.Children.Add(Card($"已校验复制内容 · {size.Worlds} 个世界 · {size.Players} 份玩家存档", "旧副本已保留。请只启动新服，核对世界、玩家进度及端口，再保存重启并测试连接。"));
                 finish.Children.Add(await FirewallAsync(paths));
             }
             if (source is null && recover is null)
@@ -102,7 +102,7 @@ internal static partial class SteamServerDialogs
                 finish.Children.Add(open);
             }
             var done = Dialog(xaml, source is not null ? "迁移完成" : "安装完成", finish,
-                source is null && recover is null ? "初始化服务器" : "");
+                ready && source is null && recover is null ? "初始化服务器" : "");
             done.CloseButtonText = "完成";
             if (await done.ShowAsync() == ContentDialogResult.Primary) await InitializeAsync(xaml, app, game);
             return game;
@@ -204,20 +204,64 @@ internal static partial class SteamServerDialogs
                 {
                     installed = await manager.UpdateSteamServerAsync(cmd, status?.UpdateAvailable == true ? status.AvailableBuildId : null, ct, progress);
                 }, "\n请核对停服状态。若下载已中断，重试完成前无法开服。")) return false;
-                return await new ContentDialog { XamlRoot = root, Title = "更新完成", Content = DataLocationDialog.Line($"已验证 Build {installed!.BuildId}。服务器已关闭。"),
-                    PrimaryButtonText = "启动当前世界", CloseButtonText = "保持关闭", DefaultButton = ContentDialogButton.Close }.ShowAsync() == ContentDialogResult.Primary;
+                var finish = Body();
+                if (status is not null) finish.Children.Add(DataLocationDialog.Line($"更新前 Build {status.InstalledBuildId}"));
+                var ready = await VerifyResultAsync(finish, paths, installed!, false, manager);
+                var done = Dialog(root, "更新完成", finish, ready ? "启动当前世界" : "打开诊断");
+                done.CloseButtonText = "关闭";
+                if (await done.ShowAsync() != ContentDialogResult.Primary) return false;
+                if (!ready) await DiagnosticsAsync(root, manager, serverRoot);
+                return ready;
             }
         }
         finally { if (attempted) refreshNotice(); }
     }
 
+    private static async Task<bool> VerifyResultAsync(StackPanel body, ServerPaths paths,
+        SteamCmdInstallation installed, bool fresh, ServerManagerService? manager = null)
+    {
+        body.Children.Add(Card($"已安装 Build {installed.BuildId}", paths.ServerRoot));
+        try
+        {
+            if (SteamCmdProvider.IsUpdatePending(paths.ServerRoot) ||
+                new SteamCmdProvider().InspectInstallation(paths.ServerRoot).BuildId != installed.BuildId)
+                throw new InvalidOperationException("安装状态已变化，请重新检查服务器更新。");
+            _ = SteamServerOptions.Read(paths);
+            var check = manager is null ? await ServerConfigurationService.InspectSetupAsync(paths)
+                                        : await manager.CheckStartupConfigurationAsync();
+            if (check.Running) throw new InvalidOperationException("检测到服务器正在运行，请先核对进程。");
+            if (fresh)
+            {
+                if (!check.CanRepair) throw new InvalidOperationException("请检查 PalWorldSettings.ini 和服务器进程权限。");
+                return true;
+            }
+            var uid = new WorldDiscoveryService(paths).DiscoverActive()?.WorldUid
+                ?? throw new InvalidOperationException("未找到当前世界，请检查 SaveGames/0 和接入状态。");
+            body.Children.Add(Card(check.Passed ? "本地配置通过 · 已停服" : "请在开服前检查配置",
+                string.Join("\n", new[] { $"当前世界 UID  {uid}" }.Concat(check.Issues).Append(check.ConnectionStatus))));
+            return check.Passed;
+        }
+        catch (Exception ex)
+        {
+            body.Children.Add(Card("文件已安装，开服前仍需检查", ex.Message));
+            return false;
+        }
+    }
+
     private static async Task<StackPanel> FirewallAsync(ServerPaths paths)
     {
         var body = Body();
+        string port;
+        try { port = SteamServerOptions.GamePort(paths); }
+        catch (Exception ex)
+        {
+            body.Children.Add(Card("无法确认 UDP 端口，请检查启动参数", ex.Message));
+            return body;
+        }
         string? listener = null;
         try { listener = await SteamServerOptions.FindListenerAsync(paths); } catch { /* show the candidate only */ }
         var game = listener ?? (File.Exists(paths.ShippingCmdExe) ? paths.ShippingCmdExe : paths.ShippingExe);
-        body.Children.Add(Card($"游戏端口 UDP {SteamServerOptions.GamePort(paths)} · {(listener is null ? "候选程序" : "正在监听")}", game));
+        body.Children.Add(Card($"游戏端口 UDP {port} · {(listener is null ? "未确认监听，以下为候选程序" : "正在监听")}", game));
         body.Children.Add(DataLocationDialog.Line("迁移或更换程序路径后，若朋友无法加入，请在入站规则中核对旧规则的程序路径。若显示候选程序，开服后可在「服务器更新」复查实际监听进程。"));
         var copy = Button("复制程序路径");
         copy.Click += (_, _) => copy.Content = ManagerDialogs.CopyText(game) ? "已复制" : "请手动复制上方路径";
@@ -281,7 +325,7 @@ internal static partial class SteamServerDialogs
     private static Border Card(string title, string text)
     {
         var panel = new StackPanel { Spacing = 5 };
-        panel.Children.Add(new TextBlock { Text = title, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
+        panel.Children.Add(new TextBlock { Text = title, TextWrapping = TextWrapping.Wrap, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold });
         panel.Children.Add(DataLocationDialog.Line(text, selectable: true));
         return new Border { Child = panel, Style = (Style)Application.Current.Resources["GroupedSurfaceStyle"], Padding = new Thickness(12) };
     }

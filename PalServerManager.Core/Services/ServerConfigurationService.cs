@@ -12,7 +12,7 @@ public sealed record ServerConfigurationCheck(
 {
     public bool ConnectionFailed { get; internal init; }
     public bool Passed => Issues.Count == 0 && !ConnectionFailed;
-    internal bool Running { get; init; }
+    public bool Running { get; init; }
     public bool HasPassword { get; internal init; }
     internal byte[]? Revision { get; init; }
     public bool CanRepair => Revision is not null;

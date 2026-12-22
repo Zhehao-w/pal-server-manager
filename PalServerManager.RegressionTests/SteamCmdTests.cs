@@ -118,5 +118,11 @@ internal static partial class RegressionCases
         Throws<InvalidOperationException>(() => SteamServerOptions.Parse("-port=0"));
         Throws<InvalidOperationException>(() => SteamServerOptions.Parse("-port=8211 -Port=9999"));
         Throws<InvalidOperationException>(() => SteamServerOptions.Parse("-unknown"));
+        foreach (var bad in new[] { "-port=+1", "-publicport=65536", "-publicip=1", "-publicip=127.1", "-publicip=[::1]" })
+            Throws<InvalidOperationException>(() => SteamServerOptions.Parse(bad));
+        var original = SteamServerOptions.ReadText(paths);
+        await SteamServerOptions.SaveEditAsync(paths, original, "-port=08211 -publicip=203.0.113.1 -publicport=9000 -UseMultithreadForDS");
+        await ThrowsAsync<InvalidOperationException>(() => SteamServerOptions.SaveEditAsync(paths, original, ""));
+        Equal("8211", SteamServerOptions.GamePort(paths));
     });
 }

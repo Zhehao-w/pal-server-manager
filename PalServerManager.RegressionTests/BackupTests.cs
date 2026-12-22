@@ -27,13 +27,18 @@ internal static partial class RegressionCases
         Equal(first.Path, (await snapshots.FindMatchingSnapshotAsync(registry, registry.ActiveSlotId, default))!);
         await File.AppendAllTextAsync(Path.Combine(world, "Level.sav"), "changed");
         True(await snapshots.FindMatchingSnapshotAsync(registry, registry.ActiveSlotId, default) is null, "reused stale world");
+        var total = await snapshots.StorageBytesAsync();
+        Equal(Directory.EnumerateFiles(snapshots.BackupRoot, "*", SearchOption.AllDirectories)
+            .Sum(file => new FileInfo(file).Length), total);
         var listing = await snapshots.StorageAsync();
         await ThrowsAsync<InvalidOperationException>(() => snapshots.RemoveOldAsync(listing.First(x => x.Entry.Kind == BackupKind.Native)));
         var old = listing.Single(x => x.Entry.Path == first.Path);
         await ThrowsAsync<InvalidOperationException>(() => snapshots.RemoveOldAsync(old));
         await Task.Delay(30);
         var latest = await snapshots.CreatePreUpdateSnapshotAsync(registry, registry.ActiveSlotId, "new");
+        Directory.SetLastWriteTimeUtc(first.Path, DateTime.UtcNow.AddDays(1));
         var selected = (await snapshots.StorageAsync()).Single(x => x.Entry.Path == first.Path);
+        True(selected.CanRemove, "touching an older directory changed snapshot order");
         var level = Path.Combine(latest.Path, "Level.sav");
         var original = await File.ReadAllBytesAsync(level);
         await File.AppendAllTextAsync(level, "corrupt");

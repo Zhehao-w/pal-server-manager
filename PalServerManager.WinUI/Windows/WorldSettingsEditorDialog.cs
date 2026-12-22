@@ -87,6 +87,16 @@ public static class WorldSettingsEditorDialog
         utility.Children.Add(defaultsButton);
         utility.Children.Add(importButton);
         utility.Children.Add(status);
+        var clearFilter = new Button { Content = "没有匹配项，显示全部设置" };
+        clearFilter.Click += (_, _) =>
+        {
+            search.Text = "";
+            filter.SelectedIndex = 0;
+            changedOnly.IsChecked = false;
+        };
+        body.Children.Add(clearFilter);
+        var groups = items.GroupBy(item => item.Section).ToArray();
+        var modified = new HashSet<string>();
         var baseline = new Dictionary<string, string>();
         string Value(WorldSettingDefinition definition)
         {
@@ -94,28 +104,33 @@ public static class WorldSettingsEditorDialog
             catch (InvalidOperationException) { return "\0"; }
         }
         var populating = false;
-        void Refresh()
+        void Refresh(WorldSettingDefinition? edited = null)
         {
             if (populating) return;
-            var changed = 0;
+            if (edited is not null)
+            {
+                if (Value(edited) != baseline[edited.Key]) modified.Add(edited.Key);
+                else modified.Remove(edited.Key);
+            }
+            var query = search.Text.Trim();
             var shown = 0;
-            foreach (var group in items.GroupBy(item => item.Section))
+            foreach (var group in groups)
             {
                 var any = false;
                 foreach (var (def, _, row, _) in group)
                 {
-                    var dirty = Value(def) != baseline[def.Key];
-                    if (dirty) changed++;
+                    var dirty = modified.Contains(def.Key);
                     var visible = (filter.SelectedIndex == 0 || (string?)filter.SelectedItem == def.Category)
                         && (changedOnly.IsChecked != true || dirty)
-                        && $"{def.Key} {def.Label} {def.Description}".Contains(search.Text.Trim(), StringComparison.OrdinalIgnoreCase);
+                        && $"{def.Key} {def.Label} {def.Description}".Contains(query, StringComparison.OrdinalIgnoreCase);
                     row.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
                     any |= visible;
                     if (visible) shown++;
                 }
                 group.Key.Visibility = any ? Visibility.Visible : Visibility.Collapsed;
             }
-            counter.Text = $"显示 {shown} · 已改 {changed}";
+            clearFilter.Visibility = shown == 0 ? Visibility.Visible : Visibility.Collapsed;
+            counter.Text = $"显示 {shown} · 已改 {modified.Count}";
         }
         foreach (var (def, _, _, reset) in items)
         {
@@ -128,11 +143,11 @@ public static class WorldSettingsEditorDialog
             };
             switch (controls[def.Key])
             {
-                case NumberBox n: n.ValueChanged += (_, _) => Refresh(); break;
-                case TextBox t: t.TextChanged += (_, _) => Refresh(); break;
-                case PasswordBox p: p.PasswordChanged += (_, _) => Refresh(); break;
-                case ToggleSwitch s: s.Toggled += (_, _) => Refresh(); break;
-                case ComboBox c: c.SelectionChanged += (_, _) => Refresh(); break;
+                case NumberBox n: n.ValueChanged += (_, _) => Refresh(def); break;
+                case TextBox t: t.TextChanged += (_, _) => Refresh(def); break;
+                case PasswordBox p: p.PasswordChanged += (_, _) => Refresh(def); break;
+                case ToggleSwitch s: s.Toggled += (_, _) => Refresh(def); break;
+                case ComboBox c: c.SelectionChanged += (_, _) => Refresh(def); break;
             }
         }
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(search, "搜索设置名称或 INI 键");
@@ -146,7 +161,14 @@ public static class WorldSettingsEditorDialog
         {
             populating = true;
             try { PopulateControls(WorldSettingsService.ProfileDefinitions, values, controls); }
-            finally { populating = false; Refresh(); }
+            finally
+            {
+                populating = false;
+                modified.Clear();
+                foreach (var (def, _, _, _) in items)
+                    if (Value(def) != baseline[def.Key]) modified.Add(def.Key);
+                Refresh();
+            }
         }
         defaultsButton.Click += async (_, _) =>
         {

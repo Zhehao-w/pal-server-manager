@@ -9,6 +9,20 @@ public sealed record StoredBackup(int SlotId, string Tag, BackupEntry Entry, boo
 
 public sealed partial class BackupService
 {
+    public string BackupRoot => context.StatePaths.BackupRoot;
+
+    public Task<long> StorageBytesAsync(CancellationToken ct = default) => Task.Run(() =>
+    {
+        if (!Directory.Exists(BackupRoot)) return 0L;
+        long total = 0;
+        foreach (var (path, directory) in Walk(BackupRoot))
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!directory) total += new FileInfo(path).Length;
+        }
+        return total;
+    }, ct);
+
     public async Task<List<StoredBackup>> StorageAsync(CancellationToken ct = default)
     {
         var registry = await slots.LoadAsync(ct);
@@ -27,20 +41,21 @@ public sealed partial class BackupService
 
     public async Task RemoveOldAsync(StoredBackup selected)
     {
-        var current = (await StorageAsync()).SingleOrDefault(x => x == selected);
-        if (current?.CanRemove != true) throw new InvalidOperationException("仅能清理旧的管理器保护快照，请重新检查列表。");
         var registry = await slots.LoadAsync();
         await Task.Run(async () =>
         {
-            var slot = slots.GetSlot(registry, current.SlotId);
-            var latest = (await ListWorldAsync(registry, slot.Id, default)).FirstOrDefault(IsManaged);
-            if (latest is null || latest.Path == current.Entry.Path)
+            var slot = slots.GetSlot(registry, selected.SlotId);
+            var entries = await ListWorldAsync(registry, slot.Id, default);
+            if (slot.Tag != selected.Tag || !selected.CanRemove || !IsManaged(selected.Entry) || !entries.Contains(selected.Entry))
+                throw new InvalidOperationException("仅能清理旧的管理器保护快照，请重新检查列表。");
+            var latest = entries.FirstOrDefault(IsManaged);
+            if (latest is null || latest.CapturedAt <= selected.Entry.CapturedAt)
                 throw new InvalidOperationException("必须保留最新快照。");
             var latestPath = ValidateSource("", slot.WorldGuid, latest);
             RejectReparsePoints(latestPath);
-            if (ValidateSnapshotManifest(latestPath, registry, slot.Id, true)?.PayloadSha256 is null)
+            if (ValidateSnapshotManifest(latestPath, registry, slot.Id, true) is not { PayloadSha256: not null, WorldOptionSha256: not null })
                 throw new InvalidOperationException("最新快照缺少完整性信息，已保留旧快照。");
-            var path = ValidateSource("", slot.WorldGuid, current.Entry);
+            var path = ValidateSource("", slot.WorldGuid, selected.Entry);
             RejectReparsePoints(path);
             var manifest = ValidateSnapshotManifest(path, registry, slot.Id, true)!;
             if (manifest.PayloadSha256 is null || manifest.WorldOptionSha256 is null ||

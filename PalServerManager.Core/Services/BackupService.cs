@@ -35,9 +35,12 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
                     var kind = source.Item1 == BackupKind.Native ? BackupKind.Native : name.StartsWith("pre-update-", StringComparison.OrdinalIgnoreCase) ? BackupKind.PreUpdate : BackupKind.Protection;
                     if (!IsValidName(kind, name) || !IsValidBackup(folder)) continue;
                     RejectReparsePoints(folder);
-                    var capturedAt = new DateTimeOffset(Directory.GetLastWriteTime(folder));
-                    if (source.Item1 == BackupKind.Native && DateTime.TryParseExact(name, "yyyy.MM.dd-HH.mm.ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed))
-                        capturedAt = new DateTimeOffset(parsed);
+                    var native = kind == BackupKind.Native;
+                    var timestamp = native ? name : name[^19..];
+                    var pattern = native ? "yyyy.MM.dd-HH.mm.ss" : "yyyyMMdd-HHmmss-fff";
+                    if (!DateTime.TryParseExact(timestamp, pattern, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed))
+                        continue;
+                    var capturedAt = new DateTimeOffset(parsed);
                     var playerCount = CountPlayerSaves(folder);
                     var bytes = Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).Sum(path =>
                     {
