@@ -102,6 +102,9 @@ public sealed partial class MainWindow : Window
         if (_initialized) return;
         _initialized = true;
         _steamNotice.Start(periodic: true);
+        ViewModel.IsBusy = true;
+        try { await SteamServerDialogs.CheckStorageAsync(BackupWarning, _manager.Backups); }
+        finally { ViewModel.IsBusy = false; }
         await ViewModel.InitializeAsync();
         if (_startupChoice is not null) await ViewModel.ExecuteStartupChoiceAsync(_startupChoice);
     }
@@ -193,7 +196,7 @@ public sealed partial class MainWindow : Window
         await OpenSettingsAsync(() => SteamServerDialogs.DiagnosticsAsync(RootGrid.XamlRoot, _manager, _serverRoot));
 
     private async void BackupSpace_Click(object sender, RoutedEventArgs e) =>
-        await OpenSettingsAsync(() => SteamServerDialogs.BackupSpaceAsync(RootGrid.XamlRoot, _manager.Backups));
+        await OpenSettingsAsync(() => SteamServerDialogs.BackupSpaceAsync(RootGrid.XamlRoot, _manager.Backups, BackupWarning));
 
     public Visibility Running(bool running) => running ? Visibility.Visible : Visibility.Collapsed;
     public Visibility Stopped(bool running) => Running(!running);

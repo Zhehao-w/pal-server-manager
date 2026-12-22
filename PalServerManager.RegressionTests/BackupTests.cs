@@ -19,6 +19,64 @@ internal static partial class RegressionCases
         True(!File.Exists(env.Context.StatePaths.PendingOperationPath), "wrong target started a transaction");
     });
 
+    internal static Task RetentionAsync() => InTempAsync(async root =>
+    {
+        var (env, registry, _, native) = await CreateRestoreFixtureAsync(root);
+        var service = env.Backups;
+        var defaults = new BackupRetention();
+        Equal(defaults, await service.GetRetentionAsync());
+        await ThrowsAsync<InvalidDataException>(() => service.SetRetentionAsync(defaults with { Days = 0 }));
+        async Task<BackupEntry> Snapshot()
+        {
+            await Task.Delay(15);
+            return await service.CreatePreUpdateSnapshotAsync(registry, 0, "test");
+        }
+
+        var first = await Snapshot();
+        await Snapshot();
+        await Snapshot();
+        var latest = await Snapshot();
+        True(!Directory.Exists(first.Path), "fourth update did not prune the first snapshot");
+        var kept = await service.StorageAsync();
+        Equal(3, kept.Count(x => x.Entry.Kind == BackupKind.PreUpdate));
+        Equal(0, defaults.Plan(kept, DateTimeOffset.Now).Count);
+        Equal(2, defaults.Plan(kept, DateTimeOffset.Now.AddDays(91)).Count);
+        var one = defaults with { Updates = 1, Rollbacks = 1 };
+        await service.SetRetentionAsync(one with { Enabled = false });
+        await service.CheckRetentionOnStartupAsync();
+        await Snapshot();
+        Equal(4, (await service.StorageAsync()).Count(x => x.Entry.Kind == BackupKind.PreUpdate));
+        await service.SetRetentionAsync(one);
+        var pending = env.Context.StatePaths.PendingOperationPath;
+        await File.WriteAllTextAsync(pending, "{}");
+        var batch = one.Plan(await service.StorageAsync(), DateTimeOffset.Now);
+        await ThrowsAsync<InvalidOperationException>(() => service.RemoveBatchAsync(batch));
+        await service.CheckRetentionOnStartupAsync();
+        True(batch.All(x => Directory.Exists(x.Entry.Path)), "pending cleanup removed files");
+        File.Delete(pending);
+        await service.CheckRetentionOnStartupAsync();
+        True(!Directory.Exists(latest.Path), "daily sweep did not run");
+        var rollback = await service.RestoreAsync(registry, native);
+        var next = await service.RestoreAsync(registry, native);
+        True(!Directory.Exists(rollback) && Directory.Exists(next), "rollback limit ignored");
+        await service.SetRetentionAsync(defaults);
+        await Snapshot();
+        await Snapshot();
+        await service.SetRetentionAsync(one);
+        await service.CheckRetentionOnStartupAsync();
+        var items = await service.StorageAsync();
+        Equal(3, items.Count(x => x.Entry.Kind == BackupKind.PreUpdate));
+        Equal(2, items.Count(x => x.CanRemove));
+        var selected = one.Plan(items, DateTimeOffset.Now);
+        Equal(2, selected.Count);
+        await ThrowsAsync<InvalidOperationException>(() => service.RemoveBatchAsync(
+            [.. selected, items.Single(x => x.Entry.Kind == BackupKind.Protection)]));
+        True(selected.All(x => Directory.Exists(x.Entry.Path)), "invalid batch partly deleted");
+        await service.RemoveBatchAsync(selected);
+        Equal(3, (await service.StorageAsync()).Count);
+        True(Directory.Exists(native.Path) && Directory.Exists(next), "cross-kind cleanup");
+    });
+
     internal static Task SnapshotStorageAsync() => InTempAsync(async root =>
     {
         var (env, registry, world, _) = await CreateRestoreFixtureAsync(root);

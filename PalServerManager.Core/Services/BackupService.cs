@@ -13,7 +13,7 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
     public Task<IReadOnlyList<BackupEntry>> ListAsync(SaveSlotRegistry registry, CancellationToken cancellationToken = default) =>
         ListWorldAsync(registry, registry.ActiveSlotId, cancellationToken);
 
-    private async Task<IReadOnlyList<BackupEntry>> ListWorldAsync(SaveSlotRegistry registry, int slotId, CancellationToken cancellationToken) =>
+    private async Task<IReadOnlyList<BackupEntry>> ListWorldAsync(SaveSlotRegistry registry, int slotId, CancellationToken cancellationToken, bool includeNative = true) =>
         await Task.Run(() =>
         {
             var worldGuid = slots.GetSlot(registry, slotId).WorldGuid;
@@ -26,6 +26,7 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
             var result = new List<BackupEntry>();
             foreach (var source in sources)
             {
+                if (!includeNative && source.Item1 == BackupKind.Native) continue;
                 if (!Directory.Exists(source.Item3)) continue;
                 PathSafety.RejectReparse(source.Item3);
                 foreach (var folder in Directory.EnumerateDirectories(source.Item3))
@@ -47,7 +48,7 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
                         try { return new FileInfo(path).Length; } catch { return 0L; }
                     });
                     var label = kind == BackupKind.PreUpdate ? "更新前保护" : source.Item2;
-                    result.Add(new BackupEntry(kind, label, name, capturedAt, capturedAt.LocalDateTime.ToString("yyyy-MM-dd HH:mm:ss"), playerCount, Math.Round(bytes / (1024d * 1024d), 2), folder)
+                    result.Add(new BackupEntry(kind, label, name, capturedAt, capturedAt.LocalDateTime.ToString("yyyy-MM-dd HH:mm:ss"), playerCount, bytes / (1024d * 1024d), folder)
                     { HasManagerManifest = File.Exists(Path.Combine(folder, "manager-manifest.json")) });
                 }
             }
@@ -152,6 +153,7 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
         Directory.Delete(candidate, true);
         Directory.Delete(oldPayload, true);
         journal.Complete();
+        await MaintainAsync(registry.ActiveSlotId, protectionPath);
         await log.WriteAsync($"Save {registry.ActiveSlotId} was restored successfully. Existing WorldOption files and native backup history were preserved.", cancellationToken);
         return protectionPath;
     }
@@ -167,6 +169,7 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
         var destination = await Task.Run(() => CreateVerifiedSnapshotAsync(registry, slotId, worldPath, root, name, "pre-update", buildId, cancellationToken, progress), cancellationToken);
         var size = Directory.EnumerateFiles(destination, "*", SearchOption.AllDirectories).Sum(path => new FileInfo(path).Length) / (1024d * 1024d);
         var count = CountPlayerSaves(destination);
+        await MaintainAsync(slotId, destination);
         await log.WriteAsync($"Created pre-update snapshot for save {slot.Id}, world {slot.WorldGuid}, build {buildId}: {destination}", cancellationToken);
         return new BackupEntry(BackupKind.PreUpdate, "更新前保护", name, DateTimeOffset.Now, DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"), count, size, destination) { HasManagerManifest = true };
     }
@@ -465,7 +468,7 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
     }
 
     private static bool IsValidName(BackupKind kind, string name) =>
-        kind == BackupKind.Native ? NativeNameRegex().IsMatch(name) : kind == BackupKind.PreUpdate ? PreUpdateNameRegex().IsMatch(name) : ProtectionNameRegex().IsMatch(name);
+        kind == BackupKind.Native ? NativeNameRegex().IsMatch(name) : kind == BackupKind.PreUpdate ? PreUpdateNameRegex().IsMatch(name) : kind == BackupKind.Protection && ProtectionNameRegex().IsMatch(name);
 
     private static bool IsValidBackup(string path) =>
         File.Exists(Path.Combine(path, "Level.sav")) && new FileInfo(Path.Combine(path, "Level.sav")).Length > 0 &&

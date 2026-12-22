@@ -2,6 +2,7 @@ using static RegressionCases;
 
 var tests = new (string Name, Func<Task> Run)[]
 {
+    ("per-world retention, daily limits and batch validation", RetentionAsync),
     ("matching snapshot reuse and safe cleanup", SnapshotStorageAsync),
     ("restore rejects mismatched slot and path", WrongRestoreTargetAsync),
     ("idle shutdown freshness, priority and retry", ShutdownTimingAsync),

@@ -61,6 +61,11 @@
         </Grid.RowDefinitions>
 
         <StackPanel Spacing="8">
+          <InfoBar x:Name="BackupWarning" IsOpen="False" Severity="Warning" IsClosable="True">
+            <InfoBar.ActionButton>
+              <Button Content="管理备份" Click="BackupSpace_Click" Style="{StaticResource CompactPalButtonStyle}" />
+            </InfoBar.ActionButton>
+          </InfoBar>
           <InfoBar x:Name="UpdateBanner" IsOpen="False" Severity="Informational" IsClosable="True">
             <InfoBar.ActionButton>
               <Button x:Name="SteamUpdateNoticeButton" Content="查看更新" Click="OpenSteamUpdate_Click"

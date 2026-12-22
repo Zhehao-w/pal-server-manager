@@ -161,6 +161,18 @@ internal static partial class RegressionCases
             True(beforeActive.SequenceEqual(afterActive), "active world changed");
             True(!File.Exists(fixture.Env.Context.StatePaths.PendingOperationPath), "successful delete retained journal");
             await fixture.Env.Identity.AuditOrThrowAsync(registry);
+            var storage = fixture.Env.Backups;
+            var copy = (await storage.StorageAsync()).Single(x => x.Entry.Kind == BackupKind.DeletedWorld);
+            Equal(snapshot, copy.Entry.Path);
+            Equal(0, new BackupRetention().Plan([copy], DateTimeOffset.Now.AddYears(1)).Count);
+            var unexpected = Path.Combine(snapshot, "unrelated.txt");
+            await File.WriteAllTextAsync(unexpected, "preserve");
+            var changed = (await storage.StorageAsync()).Single(x => x.Entry.Kind == BackupKind.DeletedWorld);
+            await ThrowsAsync<InvalidOperationException>(() => storage.RemoveBatchAsync([changed]));
+            True(File.Exists(unexpected), "unknown file removed");
+            File.Delete(unexpected);
+            await storage.RemoveBatchAsync([copy]);
+            True(!Directory.Exists(snapshot), "manual removal did not remove deleted-world archive");
         });
         await InTempAsync(async root =>
         {

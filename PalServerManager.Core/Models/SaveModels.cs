@@ -17,7 +17,8 @@ public enum BackupKind
 {
     Native,
     Protection,
-    PreUpdate
+    PreUpdate,
+    DeletedWorld
 }
 
 public sealed record BackupEntry(

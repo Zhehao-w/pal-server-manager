@@ -30,40 +30,138 @@ public sealed partial class BackupService
         foreach (var slot in registry.Slots)
         {
             var entries = await ListWorldAsync(registry, slot.Id, ct);
-            var newest = entries.FirstOrDefault(IsManaged);
-            foreach (var entry in entries)
-                result.Add(new(slot.Id, slot.Tag, entry, IsManaged(entry) && entry != newest));
+            result.AddRange(Describe(slot, entries));
+        }
+        result.AddRange(await Task.Run(() => DeletedCopies(registry), ct));
+        return result;
+    }
+
+    private static IEnumerable<StoredBackup> Describe(SaveSlot slot, IReadOnlyList<BackupEntry> entries)
+    {
+        var newest = entries.GroupBy(x => x.Kind).ToDictionary(g => g.Key, g => g.Max(x => x.CapturedAt));
+        return entries.Select(x => new StoredBackup(slot.Id, slot.Tag, x,
+            x.Kind != BackupKind.Native && x.HasManagerManifest && x.CapturedAt < newest[x.Kind]));
+    }
+
+    private List<StoredBackup> DeletedCopies(SaveSlotRegistry registry)
+    {
+        var result = new List<StoredBackup>();
+        if (!Directory.Exists(BackupRoot)) return result;
+        PathSafety.RejectReparse(BackupRoot);
+        foreach (var root in Directory.EnumerateDirectories(BackupRoot))
+        {
+            var uid = Path.GetFileName(root);
+            if (!Guid.TryParseExact(uid, "N", out _) ||
+                registry.Slots.Any(s => uid.Equals(s.WorldGuid, StringComparison.OrdinalIgnoreCase))) continue;
+            PathSafety.RejectReparse(root);
+            foreach (var path in Directory.EnumerateDirectories(root, "before-delete-*"))
+            {
+                var name = Path.GetFileName(path);
+                if (!System.Text.RegularExpressions.Regex.IsMatch(name, @"^before-delete-[0-9]{8}-[0-9]{6}-[0-9]{3}-[a-f0-9]{32}\z")) continue;
+                RejectReparsePoints(path);
+                var file = Path.Combine(path, "manager-delete-manifest.json");
+                if (!File.Exists(file)) continue;
+                DeleteWorldSnapshotManifest? m;
+                try { m = JsonSerializer.Deserialize<DeleteWorldSnapshotManifest>(File.ReadAllBytes(file)); }
+                catch (JsonException) { continue; }
+                if (m is not { SchemaVersion: 1, FilesSha256.Count: > 0 } ||
+                    !uid.Equals(m.WorldUid, StringComparison.OrdinalIgnoreCase)) continue;
+                var bytes = Walk(path).Where(x => !x.IsDirectory).Sum(x => new FileInfo(x.Path).Length);
+                result.Add(new(m.SlotId, $"{m.Label} · 已删除 · {uid}", new BackupEntry(BackupKind.DeletedWorld,
+                    "删除恢复副本", name, m.CreatedUtc, m.CreatedUtc.LocalDateTime.ToString("yyyy-MM-dd HH:mm:ss"),
+                    CountPlayerSaves(Path.Combine(path, "parked", uid)), bytes / 1048576d, path), true));
+            }
         }
         return result;
     }
 
-    private static bool IsManaged(BackupEntry entry) => entry.Kind != BackupKind.Native && entry.HasManagerManifest;
-
-    public async Task RemoveOldAsync(StoredBackup selected)
+    private void RequireCleanupAllowed()
     {
-        var registry = await slots.LoadAsync();
+        if (File.Exists(context.StatePaths.PendingOperationPath) || SteamCmdProvider.IsUpdatePending(context.ServerPaths.ServerRoot))
+            throw new InvalidOperationException("有未完成的操作，请恢复后再清理。");
+    }
+
+    public Task RemoveOldAsync(StoredBackup selected) => RemoveBatchAsync([selected]);
+
+    public async Task RemoveBatchAsync(IReadOnlyList<StoredBackup> selected)
+    {
+        await cleanupGate.WaitAsync();
+        try { await RemoveVerifiedAsync(await slots.LoadAsync(), selected.Distinct().ToArray(), automatic: false); }
+        finally { cleanupGate.Release(); }
+    }
+
+    private async Task RemoveVerifiedAsync(SaveSlotRegistry registry, StoredBackup[] selected, bool automatic)
+    {
+        RequireCleanupAllowed();
+        var verified = new List<(string Path, HashSet<string> Files)>();
+        foreach (var group in selected.GroupBy(x => (x.SlotId, x.Entry.Kind)))
+        {
+            if (group.Key.Kind == BackupKind.DeletedWorld && !automatic)
+            {
+                await Task.Run(() =>
+                {
+                    var copies = DeletedCopies(registry);
+                    foreach (var item in group)
+                    {
+                        if (!copies.Contains(item)) throw new InvalidOperationException("恢复副本已变化，请重新选择。");
+                        var path = item.Entry.Path;
+                        var m = JsonSerializer.Deserialize<DeleteWorldSnapshotManifest>(
+                            File.ReadAllBytes(Path.Combine(path, "manager-delete-manifest.json")))!;
+                        var slot = new SaveSlot { Id = m.SlotId, WorldGuid = Path.GetFileName(Path.GetDirectoryName(path)!), ParkedFolder = m.ParkedFolder };
+                        ValidateDeleteWorldSnapshot(path, slot);
+                        if (Walk(path).Count(x => !x.IsDirectory) != m.FilesSha256.Count + 1)
+                            throw new InvalidOperationException("恢复副本包含未登记文件，已取消清理。");
+                        verified.Add((path, m.FilesSha256.Keys.Append("manager-delete-manifest.json").ToHashSet(StringComparer.OrdinalIgnoreCase)));
+                    }
+                });
+                continue;
+            }
+            if (group.Key.Kind is not (BackupKind.PreUpdate or BackupKind.Protection))
+                throw new InvalidOperationException("不支持清理这类备份。");
+            var slot = slots.GetSlot(registry, group.Key.SlotId);
+            var entries = await ListWorldAsync(registry, slot.Id, default, includeNative: false);
+            var current = Describe(slot, entries).Where(x => x.Entry.Kind == group.Key.Kind).ToList();
+            if (group.Any(x => !x.CanRemove || !current.Contains(x)))
+                throw new InvalidOperationException("请保留每类最新快照，或重新检查列表。");
+            await Task.Run(() =>
+            {
+                var latest = current.First().Entry;
+                var root = context.StatePaths.WorldBackupRoot(slot.WorldGuid);
+                var newest = Directory.EnumerateDirectories(root).Select(Path.GetFileName)
+                    .Where(name => IsValidName(latest.Kind, name!)).Max(StringComparer.Ordinal);
+                if (newest != latest.Name) throw new InvalidOperationException("最新快照不完整，已保留旧快照。");
+                Check(latest);
+                foreach (var item in group) verified.Add(Check(item.Entry));
+
+                (string Path, HashSet<string> Files) Check(BackupEntry entry)
+                {
+                    var path = ValidateSource("", slot.WorldGuid, entry);
+                    RejectReparsePoints(path);
+                    var manifest = ValidateSnapshotManifest(path, registry, slot.Id, true)!;
+                    if (manifest.SchemaVersion != 1 || manifest.PayloadSha256 is null || manifest.WorldOptionSha256 is null ||
+                        manifest.SnapshotType != (entry.Kind == BackupKind.PreUpdate ? "pre-update" : "before-rollback") ||
+                        Walk(path).Count(x => !x.IsDirectory) != manifest.PayloadSha256.Count + manifest.WorldOptionSha256.Count + 1)
+                        throw new InvalidOperationException("快照无法完整验证，已取消清理。");
+                    return (path, manifest.PayloadSha256.Keys.Concat(manifest.WorldOptionSha256.Keys)
+                        .Append("manager-manifest.json").ToHashSet(StringComparer.OrdinalIgnoreCase));
+                }
+            });
+        }
         await Task.Run(async () =>
         {
-            var slot = slots.GetSlot(registry, selected.SlotId);
-            var entries = await ListWorldAsync(registry, slot.Id, default);
-            if (slot.Tag != selected.Tag || !selected.CanRemove || !IsManaged(selected.Entry) || !entries.Contains(selected.Entry))
-                throw new InvalidOperationException("仅能清理旧的管理器保护快照，请重新检查列表。");
-            var latest = entries.FirstOrDefault(IsManaged);
-            if (latest is null || latest.CapturedAt <= selected.Entry.CapturedAt)
-                throw new InvalidOperationException("必须保留最新快照。");
-            var latestPath = ValidateSource("", slot.WorldGuid, latest);
-            RejectReparsePoints(latestPath);
-            if (ValidateSnapshotManifest(latestPath, registry, slot.Id, true) is not { PayloadSha256: not null, WorldOptionSha256: not null })
-                throw new InvalidOperationException("最新快照缺少完整性信息，已保留旧快照。");
-            var path = ValidateSource("", slot.WorldGuid, selected.Entry);
-            RejectReparsePoints(path);
-            var manifest = ValidateSnapshotManifest(path, registry, slot.Id, true)!;
-            if (manifest.PayloadSha256 is null || manifest.WorldOptionSha256 is null ||
-                Directory.Exists(Path.Combine(path, "backup")) || File.Exists(Path.Combine(path, "backup")))
-                throw new InvalidOperationException("备份内容无法完整验证，已取消清理。");
-            if (File.Exists(context.StatePaths.PendingOperationPath) || SteamCmdProvider.IsUpdatePending(context.ServerPaths.ServerRoot))
-                throw new InvalidOperationException("有未完成的操作，请恢复后再清理。");
-            Directory.Delete(path, recursive: true);
+            foreach (var (path, known) in verified)
+            {
+                RequireCleanupAllowed();
+                // Never recursively delete files that appeared after validation.
+                var tree = Walk(path).ToList();
+                var payload = tree.Where(x => !x.IsDirectory).Select(x => x.Path).ToList();
+                if (!known.SetEquals(payload.Select(file => Path.GetRelativePath(path, file).Replace('\\', '/'))))
+                    throw new InvalidOperationException("快照内容已变化，已停止清理。");
+                foreach (var file in payload) File.Delete(file);
+                foreach (var folder in tree.Where(x => x.IsDirectory).Reverse()) Directory.Delete(folder.Path);
+                Directory.Delete(path);
+                await log.WriteAsync($"Removed snapshot (automatic={automatic}): {path}");
+            }
         });
     }
 

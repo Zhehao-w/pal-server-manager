@@ -110,7 +110,7 @@ public sealed partial class SaveSelectorWindow : Window
         await OpenSettingsAsync(() => SteamServerDialogs.DiagnosticsAsync(RootGrid.XamlRoot, _manager, _serverRoot));
 
     private async void BackupSpace_Click(object sender, RoutedEventArgs e) =>
-        await OpenSettingsAsync(() => SteamServerDialogs.BackupSpaceAsync(RootGrid.XamlRoot, _manager.Backups));
+        await OpenSettingsAsync(() => SteamServerDialogs.BackupSpaceAsync(RootGrid.XamlRoot, _manager.Backups, BackupWarning));
 
     public Task<StartupChoice?> ShowAsync()
     {
@@ -136,6 +136,9 @@ public sealed partial class SaveSelectorWindow : Window
         if (_initialized) return;
         _initialized = true;
         _steamNotice.Start(periodic: false);
+        ViewModel.IsBusy = true;
+        try { await SteamServerDialogs.CheckStorageAsync(BackupWarning, _manager.Backups); }
+        finally { ViewModel.IsBusy = false; }
         await ViewModel.InitializeAsync();
         try { await RefreshMigrationNoticeAsync(); }
         catch (Exception error)
