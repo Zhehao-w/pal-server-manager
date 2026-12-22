@@ -68,7 +68,14 @@ public static class SteamServerOptions
         using var netstat = Process.Start(new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "netstat.exe"), "-ano -p UDP")
             { RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true });
         if (netstat is null) return null;
-        var lines = await netstat.StandardOutput.ReadToEndAsync();
+        using var deadline = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        string lines;
+        try { lines = await netstat.StandardOutput.ReadToEndAsync(deadline.Token); }
+        catch (OperationCanceledException)
+        {
+            if (!netstat.HasExited) netstat.Kill();
+            return null;
+        }
         foreach (var line in lines.Split('\n'))
         {
             var columns = line.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);

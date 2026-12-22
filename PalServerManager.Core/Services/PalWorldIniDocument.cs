@@ -2,8 +2,24 @@ using System.Text;
 
 namespace HaoHaoTianTian.PalHR.Services;
 
+internal static class IniText
+{
+    public static byte[] Encode(string text, Encoding encoding) => [.. encoding.Preamble, .. encoding.GetBytes(text)];
+
+    public static (string Text, Encoding Encoding) Decode(byte[] bytes)
+    {
+        using var reader = new StreamReader(new MemoryStream(bytes), new UTF8Encoding(false, true));
+        var text = reader.ReadToEnd();
+        var encoding = reader.CurrentEncoding;
+        if (!bytes.AsSpan().SequenceEqual(Encode(text, encoding)))
+            throw new InvalidDataException("无法无损读取 INI，请检查文件编码。");
+        return (text, encoding);
+    }
+}
+
 public sealed class PalWorldIniDocument
 {
+    private Encoding _encoding = new UTF8Encoding(false);
     private readonly string _prefix;
     private readonly string _suffix;
     private readonly List<Entry> _entries;
@@ -70,7 +86,10 @@ public sealed class PalWorldIniDocument
     public static async Task<PalWorldIniDocument> LoadAsync(string path, CancellationToken cancellationToken = default)
     {
         if (!File.Exists(path)) throw new FileNotFoundException("找不到 Palworld 配置文件。", path);
-        return Parse(await File.ReadAllTextAsync(path, cancellationToken));
+        var (text, encoding) = IniText.Decode(await File.ReadAllBytesAsync(path, cancellationToken));
+        var document = Parse(text);
+        document._encoding = encoding;
+        return document;
     }
 
     public bool TryGetValue(string key, out string value)
@@ -95,7 +114,7 @@ public sealed class PalWorldIniDocument
     public string Render() => _prefix + string.Join(',', _entries.Select(entry => entry.Original ?? $"{entry.Key}={entry.Value}")) + _suffix;
 
     public Task WriteAtomicAsync(string path, CancellationToken cancellationToken = default, Action? beforeCommit = null) =>
-        new SafeFileService().WriteBytesAsync(path, Encoding.UTF8.GetBytes(Render()),
+        new SafeFileService().WriteBytesAsync(path, IniText.Encode(Render(), _encoding),
             cancellationToken: cancellationToken, beforeCommit: beforeCommit);
 
     public static string Quote(string value) => $"\"{value.Replace("\\", "\\\\").Replace("\"", "\\\"")}\"";

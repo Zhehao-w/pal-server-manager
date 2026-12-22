@@ -128,6 +128,7 @@ public static class ServerConfigurationService
 
     internal static async Task RequireLaunchConfigurationAsync(ServerPaths paths, CancellationToken ct)
     {
+        _ = SteamServerOptions.Read(paths);
         var check = await InspectAsync(paths, ct);
         if (!check.Passed)
             throw new InvalidOperationException($"启动配置检查未通过，未启动服务器。{string.Join(" ", check.Issues)} 请打开“检查启动配置”查看处理步骤。");

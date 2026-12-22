@@ -96,7 +96,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty] public partial bool OperationFailed { get; set; }
     partial void OnStatusMessageChanged(string value) => OperationFailed = false;
 
-    private void ShowError(string message)
+    internal void ShowError(string message)
     {
         StatusMessage = message;
         OperationFailed = true;

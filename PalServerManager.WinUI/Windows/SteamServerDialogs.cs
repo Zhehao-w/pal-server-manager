@@ -23,9 +23,9 @@ internal static partial class SteamServerDialogs
             recover?.ServerRoot ?? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "PalServers", "Palworld"));
         if (recover is not null) cmd.IsEnabled = target.IsEnabled = false;
         TextBox? options = null;
-        (int Worlds, int Players, long Bytes) size = default;
         if (source is not null)
         {
+            (int Worlds, int Players, long Bytes) size = default;
             if (!await ManagerDialogs.ShowProgressAsync(xaml, "统计迁移内容", async (_, ct) =>
             {
                 size = await Task.Run(() => SteamSavedMigrationService.Estimate(new ServerPaths(source.ServerRoot), ct), ct);
@@ -90,7 +90,14 @@ internal static partial class SteamServerDialogs
             var ready = await VerifyResultAsync(finish, paths, installed!, source is null && recover is null);
             if (source is not null)
             {
-                finish.Children.Add(Card($"已校验复制内容 · {size.Worlds} 个世界 · {size.Players} 份玩家存档", "旧副本已保留。请只启动新服，核对世界、玩家进度及端口，再保存重启并测试连接。"));
+                var summary = "已校验复制内容";
+                try
+                {
+                    var copied = await Task.Run(() => SteamSavedMigrationService.Estimate(paths, default));
+                    summary += $" · {copied.Worlds} 个世界 · {copied.Players} 份玩家存档";
+                }
+                catch (Exception) { summary += " · 无法重新统计目标目录"; }
+                finish.Children.Add(Card(summary, "旧副本已保留。请只启动新服，核对世界、玩家进度及端口，再保存重启并测试连接。"));
                 finish.Children.Add(await FirewallAsync(paths));
             }
             if (source is null && recover is null)

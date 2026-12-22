@@ -163,10 +163,10 @@ public sealed partial class MainWindow : Window
         }
         if (ViewModel.IsBusy) return;
         var start = false;
-        await OpenSettingsAsync(async () =>
+        if (!await OpenSettingsAsync(async () =>
         {
             start = await SteamServerDialogs.UpdateAsync(RootGrid.XamlRoot, _serverRoot, _manager, _steamNotice.Refresh);
-        });
+        })) return;
         if (start) await ViewModel.StartWorldAsync();
         else await ViewModel.RefreshCommand.ExecuteAsync(null);
     }
@@ -174,12 +174,12 @@ public sealed partial class MainWindow : Window
     private async void OpenDataLocation_Click(object sender, RoutedEventArgs e) =>
         await OpenSettingsAsync(() => _showDataLocationAsync(RootGrid.XamlRoot));
 
-    private async Task OpenSettingsAsync(Func<Task> show)
+    private async Task<bool> OpenSettingsAsync(Func<Task> show)
     {
-        if (ViewModel.IsBusy) return;
+        if (ViewModel.IsBusy) return false;
         ViewModel.IsBusy = true;
-        try { await show(); }
-        catch (Exception error) { ViewModel.StatusMessage = $"无法完成设置：{error.Message}"; }
+        try { await show(); return true; }
+        catch (Exception error) { ViewModel.ShowError($"无法完成设置：{error.Message}"); return false; }
         finally { ViewModel.IsBusy = false; }
     }
 

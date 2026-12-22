@@ -45,6 +45,11 @@ internal static partial class RegressionCases
         await File.WriteAllTextAsync(manifest, (await File.ReadAllTextAsync(manifest)).Replace("12345", "12346"));
         True(initial != await builds.GetCurrentBuildAsync(), "SteamCMD content-only update missed");
         True((await provider.CheckForUpdateAsync(command, server)).UpdateAvailable is null, "missing SteamCMD reported a known update");
+        await File.WriteAllTextAsync(manifest, (await File.ReadAllTextAsync(manifest)).Replace("\"4\"", "\"6\""));
+        Throws<InvalidOperationException>(() => provider.InspectInstallation(server));
+        Equal("12346", SteamManifest.ReadManifest(manifest, desktop: true));
+        await File.WriteAllTextAsync(manifest, (await File.ReadAllTextAsync(manifest)).Replace("\"6\"", "\"2\""));
+        Throws<InvalidOperationException>(() => SteamManifest.ReadManifest(manifest, desktop: true));
     });
     internal static Task SteamCmdInstallLifecycleAsync() => InTempAsync(async root =>
     {

@@ -208,6 +208,22 @@ internal static partial class RegressionCases
         True(!mismatch.Passed && !mismatch.CanRepair, "offline UID conflict ignored");
         await ThrowsAsync<InvalidOperationException>(() => manager.RepairConfigurationAsync(current, 9003, ""));
         Equal(content, await File.ReadAllTextAsync(paths.SettingsPath));
+        foreach (var encoding in new[] { System.Text.Encoding.UTF8, System.Text.Encoding.Unicode })
+        {
+            const string header = "; 保留注释\r\nDedicatedServerName=";
+            await File.WriteAllTextAsync(paths.UserSettingsPath, header + new string('F', 32), encoding);
+            await fixture.Env.Slots.SetWorldGuidAsync(slot.WorldGuid);
+            var actual = await File.ReadAllBytesAsync(paths.UserSettingsPath);
+            True(actual.SequenceEqual(encoding.GetPreamble().Concat(encoding.GetBytes(header + slot.WorldGuid))), "INI encoding changed");
+        }
+        await File.WriteAllTextAsync(paths.SettingsPath, content, System.Text.Encoding.UTF8);
+        var ini = await PalWorldIniDocument.LoadAsync(paths.SettingsPath);
+        await ini.WriteAtomicAsync(paths.SettingsPath);
+        True((await File.ReadAllBytesAsync(paths.SettingsPath)).SequenceEqual(
+            System.Text.Encoding.UTF8.GetPreamble().Concat(System.Text.Encoding.UTF8.GetBytes(content))), "world INI lost BOM");
+        await ServerConfigurationService.RequireLaunchConfigurationAsync(paths, default);
+        await File.WriteAllTextAsync(Path.Combine(paths.ServerRoot, ".pal-manager-launch.txt"), "-port=0");
+        await ThrowsAsync<InvalidOperationException>(() => ServerConfigurationService.RequireLaunchConfigurationAsync(paths, default));
     });
 
     internal static Task AtomicJsonAsync() => InTempAsync(async root =>

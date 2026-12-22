@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using HaoHaoTianTian.PalHR.Models;
@@ -202,11 +201,16 @@ public sealed partial class SaveSlotService(PalContext context, ServerProcessSer
     private async Task WriteGuidAsync(string value, CancellationToken ct)
     {
         var path = context.ServerPaths.UserSettingsPath;
-        var content = await File.ReadAllTextAsync(path, ct);
+        var original = await File.ReadAllBytesAsync(path, ct);
+        var (content, encoding) = IniText.Decode(original);
         var entry = UniqueEntry(content);
         if (value.Length == 0 || entry.Length > 0) ValidateWorldGuid(entry.Value.Trim());
         var updated = content.Remove(entry.Index, entry.Length).Insert(entry.Index, value);
-        await files.WriteTextAsync(path, updated, new UTF8Encoding(false), keepPrevious: true, cancellationToken: ct);
+        await files.WriteBytesAsync(path, IniText.Encode(updated, encoding), keepPrevious: true, cancellationToken: ct, beforeCommit: () =>
+        {
+            if (!original.AsSpan().SequenceEqual(File.ReadAllBytes(path)))
+                throw new InvalidOperationException("GameUserSettings.ini 已被外部修改，请重新检查当前世界。");
+        });
     }
 
     public string DiscoverActiveWorldGuid()

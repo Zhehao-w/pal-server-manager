@@ -12,10 +12,11 @@ public sealed class PalServerBuildService(PalContext context, SafeFileService fi
         if (!File.Exists(paths.ServerExe)) throw new FileNotFoundException("找不到 PalServer.exe。", paths.ServerExe);
         var parts = new List<string>();
         var parent = Directory.GetParent(paths.ServerRoot);
-        var apps = parent?.Name.Equals("common", StringComparison.OrdinalIgnoreCase) == true && parent.Parent is { } steamApps
-            ? steamApps.FullName : Path.Combine(paths.ServerRoot, "steamapps");
+        var desktop = parent?.Name.Equals("common", StringComparison.OrdinalIgnoreCase) == true &&
+            parent.Parent?.Name.Equals("steamapps", StringComparison.OrdinalIgnoreCase) == true;
+        var apps = desktop ? parent!.Parent!.FullName : Path.Combine(paths.ServerRoot, "steamapps");
         var manifest = Path.Combine(apps, $"appmanifest_{SteamCmdProvider.AppId}.acf");
-        if (File.Exists(manifest)) parts.Add("steam:" + SteamManifest.ReadManifest(manifest));
+        if (File.Exists(manifest)) parts.Add("steam:" + SteamManifest.ReadManifest(manifest, desktop));
 
         // SteamCMD and copied installations may have no manifest. The launcher
         // can stay unchanged across updates to the actual game binaries.

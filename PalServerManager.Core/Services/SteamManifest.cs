@@ -6,15 +6,18 @@ internal static class SteamManifest
 {
     private const string AppId = SteamCmdProvider.AppId;
 
-    internal static string ReadManifest(string manifest)
+    internal static string ReadManifest(string manifest, bool desktop = false)
     {
         if (!File.Exists(manifest) || new FileInfo(manifest).Length > 1024 * 1024)
             throw new InvalidOperationException("SteamCMD 未写入有效的安装清单。");
         var app = ParseVdf(File.ReadAllText(manifest)).GetValueOrDefault("AppState") as Dictionary<string, object>;
         var flags = app?.GetValueOrDefault("StateFlags") as string;
         var build = app?.GetValueOrDefault("buildid") as string;
+        // The Steam client may flag a fully installed build (4) as update required (2).
+        // Only desktop build identification accepts that exact combination.
         if (app?.GetValueOrDefault("appid") as string != AppId ||
-            !int.TryParse(flags, out var state) || state != 4 || !ulong.TryParse(build, out var id) || id == 0)
+            !int.TryParse(flags, out var state) || (state != 4 && !(desktop && state == 6)) ||
+            !ulong.TryParse(build, out var id) || id == 0)
             throw new InvalidOperationException("SteamCMD 没有确认 PalServer 已完整安装。");
         return build!;
     }
