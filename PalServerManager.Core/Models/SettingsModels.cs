@@ -2,13 +2,6 @@ using System.Text.Json.Serialization;
 
 namespace HaoHaoTianTian.PalHR.Models;
 
-public sealed class RootCache
-{
-    [JsonPropertyName("version")] public int Version { get; set; } = 1;
-    [JsonPropertyName("serverRoot")] public string ServerRoot { get; set; } = "";
-    [JsonPropertyName("updatedAtUtc")] public string? UpdatedAtUtc { get; set; }
-}
-
 public sealed class ManagerSettings
 {
     [JsonPropertyName("exitAfterStop")] public bool ExitAfterStop { get; set; }

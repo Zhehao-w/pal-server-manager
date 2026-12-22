@@ -261,28 +261,49 @@ internal static partial class RegressionCases
         await ThrowsAsync<InvalidOperationException>(() => ServerConfigurationService.RequireLaunchConfigurationAsync(paths, default));
     });
 
+    internal static Task JsonCompatibilityAsync()
+    {
+        var legacy = new JsonSerializerOptions { WriteIndented = true };
+        var profile = new WorldSettingsProfile
+        {
+            WorldGuid = new string('A', 32), Tag = "世界 <A>", UpdatedAtUtc = DateTimeOffset.UnixEpoch,
+            Values = new() { ["ServerName"] = "游戏", ["ExpRate"] = "1.000000" }
+        };
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(profile, legacy);
+        True(bytes.SequenceEqual(JsonSerializer.SerializeToUtf8Bytes(profile, ManagerJson.Default.WorldSettingsProfile)),
+            "legacy world profile hash input changed");
+        var registry = new ServerRegistryDocument { Servers = [new RegisteredServer("a", "世界", "synthetic")] };
+        var camel = new JsonSerializerOptions(legacy) { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
+        Equal(JsonSerializer.Serialize(registry, camel), JsonSerializer.Serialize(registry, ManagerJson.Registry.ServerRegistryDocument));
+        Equal(JsonSerializer.Serialize(new { waittime = 10, message = "保存" }),
+            JsonSerializer.Serialize(new ShutdownBody(10, "保存"), ManagerJson.Rest.ShutdownBody));
+        Equal(JsonSerializer.Serialize(new { message = "保存" }),
+            JsonSerializer.Serialize(new AnnouncementBody("保存"), ManagerJson.Rest.AnnouncementBody));
+        return Task.CompletedTask;
+    }
+
     internal static Task AtomicJsonAsync() => InTempAsync(async root =>
     {
         Throws<InvalidOperationException>(() => PathSafety.RequireChildName(".."));
         Throws<InvalidOperationException>(() => PathSafety.RequireInside(root, root + Path.DirectorySeparatorChar));
         True(!PathSafety.Overlaps(Path.Combine(root, "game"), Path.Combine(root, "game2")), "prefix collision");
         var service = new SafeFileService(); var path = Path.Combine(root, "state.json");
-        await service.WriteJsonAsync(path, new { value = 1 });
+        await service.WriteJsonAsync(path, JsonSerializer.SerializeToElement(new { value = 1 }));
         Equal(1, JsonDocument.Parse(await File.ReadAllTextAsync(path)).RootElement.GetProperty("value").GetInt32());
         await File.WriteAllTextAsync(path, "{broken");
-        await service.WriteJsonAsync(path, new { value = 2 }, keepPrevious: true);
+        await service.WriteJsonAsync(path, JsonSerializer.SerializeToElement(new { value = 2 }), keepPrevious: true);
         Equal(2, JsonDocument.Parse(await File.ReadAllTextAsync(path)).RootElement.GetProperty("value").GetInt32());
         await File.WriteAllTextAsync(Path.Combine(root, ".state.json.tmp-1-stale"), "stale");
-        await Task.WhenAll(Enumerable.Range(3, 25).Select(value => service.WriteJsonAsync(path, new { value })));
+        await Task.WhenAll(Enumerable.Range(3, 25).Select(value => service.WriteJsonAsync(path, JsonSerializer.SerializeToElement(new { value }))));
         _ = JsonDocument.Parse(await File.ReadAllTextAsync(path));
         True(!Directory.EnumerateFiles(root, ".state.json.tmp-*").Any(), "stale temp remains");
 
         var profilePath = Path.Combine(root, "profile.json");
-        await service.WriteJsonAsync(profilePath, new { value = "first" }, createOnly: true);
-        await ThrowsAsync<IOException>(() => service.WriteJsonAsync(profilePath, new { value = "second" }, createOnly: true));
+        await service.WriteJsonAsync(profilePath, JsonSerializer.SerializeToElement(new { value = "first" }), createOnly: true);
+        await ThrowsAsync<IOException>(() => service.WriteJsonAsync(profilePath, JsonSerializer.SerializeToElement(new { value = "second" }), createOnly: true));
         using var destination = JsonDocument.Parse(await File.ReadAllTextAsync(profilePath));
         Equal("first", destination.RootElement.GetProperty("value").GetString()!);
-        await service.WriteJsonAsync(profilePath, new { value = "third" });
+        await service.WriteJsonAsync(profilePath, JsonSerializer.SerializeToElement(new { value = "third" }));
     });
 
     internal static Task FirstRunSetupAsync() => InTempAsync(async root =>

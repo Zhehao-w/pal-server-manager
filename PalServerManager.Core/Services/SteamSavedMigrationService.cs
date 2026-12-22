@@ -53,7 +53,7 @@ public sealed class SteamSavedMigrationService(AppPaths app, IProgress<string>? 
 
     private const string Origin = ".pal-manager-steam-source.json";
     private const string PreviousSteamInstallFile = "PreviousSteamInstall.json";
-    private sealed record PreviousSteamInstall(string SourceRoot);
+    internal sealed record PreviousSteamInstall(string SourceRoot);
 
     public async Task<RegisteredServer> MigrateRegisteredAsync(ServerRegistryService registry, RegisteredServer source,
         string targetServerRoot, CancellationToken cancellationToken = default)
@@ -85,7 +85,7 @@ public sealed class SteamSavedMigrationService(AppPaths app, IProgress<string>? 
     {
         if (new FileInfo(marker).Length > 32768)
             throw new InvalidOperationException("旧 Steam 安装记录不完整。请核对管理器数据。");
-        var previous = JsonSerializer.Deserialize<PreviousSteamInstall>(File.ReadAllBytes(marker));
+        var previous = JsonSerializer.Deserialize(File.ReadAllBytes(marker), ManagerJson.Default.PreviousSteamInstall);
         if (previous is null || string.IsNullOrWhiteSpace(previous.SourceRoot) || !Path.IsPathFullyQualified(previous.SourceRoot))
             throw new InvalidOperationException("旧 Steam 安装位置不完整。请核对管理器数据。");
         return previous;

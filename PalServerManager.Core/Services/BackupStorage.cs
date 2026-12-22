@@ -62,7 +62,7 @@ public sealed partial class BackupService
                 var file = Path.Combine(path, "manager-delete-manifest.json");
                 if (!File.Exists(file)) continue;
                 DeleteWorldSnapshotManifest? m;
-                try { m = JsonSerializer.Deserialize<DeleteWorldSnapshotManifest>(File.ReadAllBytes(file)); }
+                try { m = JsonSerializer.Deserialize(File.ReadAllBytes(file), ManagerJson.Default.DeleteWorldSnapshotManifest); }
                 catch (JsonException) { continue; }
                 if (m is not { SchemaVersion: 1, FilesSha256.Count: > 0 } ||
                     !uid.Equals(m.WorldUid, StringComparison.OrdinalIgnoreCase)) continue;
@@ -105,8 +105,8 @@ public sealed partial class BackupService
                     {
                         if (!copies.Contains(item)) throw new InvalidOperationException("恢复副本已变化，请重新选择。");
                         var path = item.Entry.Path;
-                        var m = JsonSerializer.Deserialize<DeleteWorldSnapshotManifest>(
-                            File.ReadAllBytes(Path.Combine(path, "manager-delete-manifest.json")))!;
+                        var m = JsonSerializer.Deserialize(
+                            File.ReadAllBytes(Path.Combine(path, "manager-delete-manifest.json")), ManagerJson.Default.DeleteWorldSnapshotManifest)!;
                         var slot = new SaveSlot { Id = m.SlotId, WorldGuid = Path.GetFileName(Path.GetDirectoryName(path)!), ParkedFolder = m.ParkedFolder };
                         ValidateDeleteWorldSnapshot(path, slot);
                         if (Walk(path).Count(x => !x.IsDirectory) != m.FilesSha256.Count + 1)
@@ -190,7 +190,7 @@ public sealed partial class BackupService
                 !IsValidBackup(path) || !HashMapsEqual(manifest.WorldOptionSha256, OptionHashes(world)) ||
                 !HashMapsEqual(manifest.PayloadSha256, PayloadHashes(world))) return null;
             var profile = await worldSettings.LoadProfileAsync(slot.Id, slot.WorldGuid, ct);
-            var bytes = JsonSerializer.SerializeToUtf8Bytes(profile, SafeFileService.DefaultJsonOptions);
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(profile, ManagerJson.Default.WorldSettingsProfile);
             return manifest.WorldSettingsProfileHash == Convert.ToHexString(SHA256.HashData(bytes)) ? path : null;
         }, ct);
 }

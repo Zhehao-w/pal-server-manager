@@ -109,7 +109,7 @@ public sealed class DeleteWorldService(
         var buildPath = context.StatePaths.BuildStatePath;
         if (File.Exists(buildPath))
         {
-            var build = JsonSerializer.Deserialize<BuildStateDocument>(await File.ReadAllBytesAsync(buildPath, cancellationToken), SafeFileService.DefaultJsonOptions)
+            var build = JsonSerializer.Deserialize(await File.ReadAllBytesAsync(buildPath, cancellationToken), ManagerJson.Default.BuildStateDocument)
                 ?? throw new InvalidOperationException("版本状态文件为空。");
             foreach (var key in build.Worlds.Keys.Where(key => string.Equals(key, slot.WorldGuid, StringComparison.OrdinalIgnoreCase)).ToArray())
                 build.Worlds.Remove(key);
@@ -118,7 +118,7 @@ public sealed class DeleteWorldService(
         var activityPath = context.StatePaths.PlayerActivityPath;
         if (File.Exists(activityPath))
         {
-            var activity = JsonSerializer.Deserialize<PlayerActivityDocument>(await File.ReadAllBytesAsync(activityPath, cancellationToken), SafeFileService.DefaultJsonOptions)
+            var activity = JsonSerializer.Deserialize(await File.ReadAllBytesAsync(activityPath, cancellationToken), ManagerJson.Default.PlayerActivityDocument)
                 ?? throw new InvalidOperationException("玩家活动文件为空。");
             foreach (var key in activity.Worlds.Keys.Where(key => string.Equals(key, slot.WorldGuid, StringComparison.OrdinalIgnoreCase)).ToArray())
                 activity.Worlds.Remove(key);

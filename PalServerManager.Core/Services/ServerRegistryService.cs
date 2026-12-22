@@ -5,12 +5,6 @@ namespace HaoHaoTianTian.PalHR.Services;
 
 public sealed class ServerRegistryService(AppPaths app, SafeFileService files)
 {
-    private static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        WriteIndented = true,
-        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        PropertyNameCaseInsensitive = true
-    };
     private readonly SemaphoreSlim _gate = new(1, 1);
 
     public async Task<ServerRegistryDocument> LoadAsync(CancellationToken cancellationToken = default)
@@ -26,7 +20,7 @@ public sealed class ServerRegistryService(AppPaths app, SafeFileService files)
         try
         {
             await using var stream = File.OpenRead(app.ServerRegistryPath);
-            var document = await JsonSerializer.DeserializeAsync<ServerRegistryDocument>(stream, JsonOptions, cancellationToken)
+            var document = await JsonSerializer.DeserializeAsync(stream, ManagerJson.Registry.ServerRegistryDocument, cancellationToken)
                 ?? throw new InvalidOperationException("Servers.json is empty.");
             Validate(document);
             return document;
@@ -160,7 +154,7 @@ public sealed class ServerRegistryService(AppPaths app, SafeFileService files)
     private Task SaveAsync(ServerRegistryDocument document, CancellationToken cancellationToken)
     {
         Validate(document);
-        return files.WriteJsonAsync(app.ServerRegistryPath, document, JsonOptions, keepPrevious: true, cancellationToken: cancellationToken);
+        return files.WriteJsonAsync(app.ServerRegistryPath, document, ManagerJson.Registry.ServerRegistryDocument, keepPrevious: true, cancellationToken: cancellationToken);
     }
 
     private static ServerRegistryDocument Copy(ServerRegistryDocument document) => new()

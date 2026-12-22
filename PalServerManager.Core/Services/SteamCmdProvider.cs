@@ -31,7 +31,7 @@ public sealed class SteamCmdProvider
         : this(run) => _install = Path.TrimEndingDirectorySeparator(install);
     internal SteamCmdProvider(Func<string, IEnumerable<string>, TimeSpan, CancellationToken, Task<string>> run) => _simulate = run;
 
-    private sealed record DownloadRecord(string Tool, string Operation, string? PreviousBuild, string? ExpectedBuild);
+    internal sealed record DownloadRecord(string Tool, string Operation, string? PreviousBuild, string? ExpectedBuild);
     private const string RelativePrefix = "@manager/";
     private string StorePath(string cmd) => cmd.StartsWith(_install + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
         ? RelativePrefix + Path.GetRelativePath(_install, cmd) : cmd;
@@ -161,7 +161,7 @@ public sealed class SteamCmdProvider
         var raw = File.ReadAllText(path).Trim();
         // Earlier previews stored only the absolute tool directory.
         if (!raw.StartsWith('{')) return new(raw, "legacy", null, null);
-        var record = JsonSerializer.Deserialize<DownloadRecord>(raw);
+        var record = JsonSerializer.Deserialize(raw, ManagerJson.Default.DownloadRecord);
         if (record is null || string.IsNullOrWhiteSpace(record.Tool) ||
             record.ExpectedBuild is { } build && (!ulong.TryParse(build, out var id) || id == 0))
             throw new InvalidDataException("SteamCMD 下载记录无效。");

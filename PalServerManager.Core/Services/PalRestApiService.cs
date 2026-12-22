@@ -106,15 +106,15 @@ public sealed class PalRestApiService(PalContext context, HttpClient httpClient)
 
     public async Task ShutdownAsync(int waitSeconds, string message, CancellationToken cancellationToken = default)
     {
-        using var _ = await SendAsync(HttpMethod.Post, "shutdown", new { waittime = waitSeconds, message }, TimeSpan.FromSeconds(30), cancellationToken, allowEmptyResponse: true);
+        using var _ = await SendAsync(HttpMethod.Post, "shutdown", JsonSerializer.Serialize(new ShutdownBody(waitSeconds, message), ManagerJson.Rest.ShutdownBody), TimeSpan.FromSeconds(30), cancellationToken, allowEmptyResponse: true);
     }
 
     public async Task AnnounceAsync(string message, CancellationToken cancellationToken = default)
     {
-        using var _ = await SendAsync(HttpMethod.Post, "announce", new { message }, TimeSpan.FromSeconds(5), cancellationToken, allowEmptyResponse: true);
+        using var _ = await SendAsync(HttpMethod.Post, "announce", JsonSerializer.Serialize(new AnnouncementBody(message), ManagerJson.Rest.AnnouncementBody), TimeSpan.FromSeconds(5), cancellationToken, allowEmptyResponse: true);
     }
 
-    private async Task<JsonDocument> SendAsync(HttpMethod method, string endpoint, object? body, TimeSpan timeout, CancellationToken cancellationToken, bool allowEmptyResponse = false)
+    private async Task<JsonDocument> SendAsync(HttpMethod method, string endpoint, string? body, TimeSpan timeout, CancellationToken cancellationToken, bool allowEmptyResponse = false)
     {
         var configuration = await GetConfigurationAsync(cancellationToken);
         await Task.Run(() => _checkOwner(context.ServerPaths, configuration.Port), cancellationToken);
@@ -124,7 +124,7 @@ public sealed class PalRestApiService(PalContext context, HttpClient httpClient)
         request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
         if (body is not null)
         {
-            request.Content = new StringContent(JsonSerializer.Serialize(body), Encoding.UTF8, "application/json");
+            request.Content = new StringContent(body, Encoding.UTF8, "application/json");
         }
 
         using var timeoutSource = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);

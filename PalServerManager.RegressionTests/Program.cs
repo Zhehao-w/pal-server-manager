@@ -2,6 +2,7 @@ using static RegressionCases;
 
 var tests = new (string Name, Func<Task> Run)[]
 {
+    ("generated JSON preserves historical snapshot bytes, registry and REST bodies", JsonCompatibilityAsync),
     ("per-world retention, daily limits and batch validation", RetentionAsync),
     ("matching snapshot reuse and safe cleanup", SnapshotStorageAsync),
     ("restore rejects mismatched slot and path", WrongRestoreTargetAsync),

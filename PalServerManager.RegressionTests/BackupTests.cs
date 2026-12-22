@@ -187,7 +187,7 @@ internal static partial class RegressionCases
                 var snapshot = await env.Backups.CreatePreUpdateSnapshotAsync(registry, slot.Id, "steam:legacy");
                 var manifestPath = Path.Combine(snapshot.Path, "manager-manifest.json");
                 var manifest = JsonSerializer.Deserialize<SnapshotManifest>(await File.ReadAllBytesAsync(manifestPath),
-                    SafeFileService.DefaultJsonOptions)!;
+                    new JsonSerializerOptions { WriteIndented = true })!;
                 var historical = manifest.WorldSettingsProfile!;
                 historical.SchemaVersion = schema;
                 historical.Values["DayTimeSpeedRate"] = "3";
@@ -206,7 +206,7 @@ internal static partial class RegressionCases
                 async Task WriteHistoricalManifestAsync()
                 {
                     manifest.WorldSettingsProfileHash = Convert.ToHexString(SHA256.HashData(
-                        JsonSerializer.SerializeToUtf8Bytes(historical, SafeFileService.DefaultJsonOptions)));
+                        JsonSerializer.SerializeToUtf8Bytes(historical, new JsonSerializerOptions { WriteIndented = true })));
                     await env.Files.WriteJsonAsync(manifestPath, manifest, keepPrevious: false);
                 }
 

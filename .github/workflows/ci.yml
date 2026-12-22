@@ -26,3 +26,9 @@ jobs:
           compression-level: 0
           retention-days: 7
           if-no-files-found: error
+      - name: Compare partial trimming on Windows
+        shell: pwsh
+        run: |
+          dotnet publish ./PalServerManager.WinUI -c Release -p:PublishTrimmed=true -p:TrimMode=partial -p:EnableTrimAnalyzer=true -o ./artifacts/Trimmed
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./.github/scripts/Test-Package.ps1 -PublishDir ./artifacts/Trimmed

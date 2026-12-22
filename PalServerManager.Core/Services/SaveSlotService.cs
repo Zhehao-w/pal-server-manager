@@ -7,7 +7,6 @@ namespace HaoHaoTianTian.PalHR.Services;
 
 public sealed partial class SaveSlotService(PalContext context, ServerProcessService processes, LoggingService log, SafeFileService files)
 {
-    private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
 
     public async Task<SaveSlotRegistry> LoadAsync(CancellationToken cancellationToken = default)
     {
@@ -16,7 +15,7 @@ public sealed partial class SaveSlotService(PalContext context, ServerProcessSer
         try
         {
             await using var stream = new FileStream(context.StatePaths.RegistryPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 4096, true);
-            var registry = await JsonSerializer.DeserializeAsync<SaveSlotRegistry>(stream, JsonOptions, cancellationToken) ?? throw new InvalidOperationException("SaveSlots.json 为空。 ");
+            var registry = await JsonSerializer.DeserializeAsync(stream, ManagerJson.Default.SaveSlotRegistry, cancellationToken) ?? throw new InvalidOperationException("SaveSlots.json 为空。 ");
             ValidateRegistry(registry);
             return registry;
         }
@@ -29,7 +28,7 @@ public sealed partial class SaveSlotService(PalContext context, ServerProcessSer
     public async Task SaveAsync(SaveSlotRegistry registry, CancellationToken cancellationToken = default)
     {
         ValidateRegistry(registry);
-        await files.WriteJsonAsync(context.StatePaths.RegistryPath, registry, JsonOptions, keepPrevious: true, cancellationToken);
+        await files.WriteJsonAsync(context.StatePaths.RegistryPath, registry, keepPrevious: true, cancellationToken: cancellationToken);
     }
 
     public async Task<IReadOnlyList<SaveSlotDisplay>> GetDisplaysAsync(SaveSlotRegistry registry, CancellationToken cancellationToken = default)

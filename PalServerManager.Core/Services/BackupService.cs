@@ -225,7 +225,7 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
     {
         var root = PathSafety.RequireInside(context.StatePaths.WorldBackupRoot(slot.WorldGuid), snapshot);
         var path = Path.Combine(root, "manager-delete-manifest.json");
-        var manifest = JsonSerializer.Deserialize<DeleteWorldSnapshotManifest>(File.ReadAllBytes(path), SafeFileService.DefaultJsonOptions)
+        var manifest = JsonSerializer.Deserialize(File.ReadAllBytes(path), ManagerJson.Default.DeleteWorldSnapshotManifest)
             ?? throw new InvalidOperationException("删除保护快照清单为空。");
         if (manifest.SlotId != slot.Id || !string.Equals(manifest.WorldUid, slot.WorldGuid, StringComparison.OrdinalIgnoreCase) ||
             !string.Equals(manifest.ParkedFolder, slot.ParkedFolder, StringComparison.OrdinalIgnoreCase))
@@ -360,13 +360,13 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
             if (required) throw new InvalidOperationException("管理器备份缺少清单。");
             return null;
         }
-        var manifest = JsonSerializer.Deserialize<SnapshotManifest>(File.ReadAllBytes(manifestPath), SafeFileService.DefaultJsonOptions)
+        var manifest = JsonSerializer.Deserialize(File.ReadAllBytes(manifestPath), ManagerJson.Default.SnapshotManifest)
             ?? throw new InvalidOperationException("管理器备份清单为空。");
         var slot = slots.GetSlot(registry, slotId);
         if (manifest.SlotId != slot.Id || !string.Equals(manifest.WorldUid, slot.WorldGuid, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("备份清单与当前存档不匹配。");
         if (manifest.WorldSettingsProfile is null ||
-            !string.Equals(Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(manifest.WorldSettingsProfile, SafeFileService.DefaultJsonOptions))),
+            !string.Equals(Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(manifest.WorldSettingsProfile, ManagerJson.Default.WorldSettingsProfile))),
                 manifest.WorldSettingsProfileHash, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("备份清单的世界设置校验失败。");
         if (manifest.WorldOptionSha256 is not null && !HashMapsEqual(manifest.WorldOptionSha256, OptionHashes(path)))
@@ -496,7 +496,7 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
     {
         var slot = slots.GetSlot(registry, slotId);
         var profile = await worldSettings.LoadProfileAsync(slot.Id, slot.WorldGuid, cancellationToken);
-        var profileBytes = JsonSerializer.SerializeToUtf8Bytes(profile, SafeFileService.DefaultJsonOptions);
+        var profileBytes = JsonSerializer.SerializeToUtf8Bytes(profile, ManagerJson.Default.WorldSettingsProfile);
         var manifest = new SnapshotManifest
         {
             CreatedUtc = DateTimeOffset.UtcNow,

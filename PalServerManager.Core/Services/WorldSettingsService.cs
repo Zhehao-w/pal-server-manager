@@ -9,7 +9,6 @@ namespace HaoHaoTianTian.PalHR.Services;
 public sealed partial class WorldSettingsService(PalContext context, LoggingService log, SafeFileService files)
 {
     public const int CurrentProfileSchema = 3;
-    private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
     private static readonly string[] GuildLifecycleKeys =
     [
         "bAutoResetGuildNoOnlinePlayers",
@@ -43,13 +42,8 @@ public sealed partial class WorldSettingsService(PalContext context, LoggingServ
             await WriteProfileAtomicAsync(path, profile, cancellationToken, overwrite: false);
             await log.WriteAsync($"Created initial world-settings profile for save {slot.Id} from the current runtime INI.", cancellationToken);
         }
-        var marker = JsonSerializer.SerializeToUtf8Bytes(new
-        {
-            schemaVersion = CurrentProfileSchema,
-            completedAtUtc = DateTimeOffset.UtcNow,
-            source = "PalWorldSettings.ini"
-        }, JsonOptions);
-        await WriteBytesAtomicAsync(context.StatePaths.WorldSettingsMarkerPath, marker, cancellationToken);
+        var marker = new WorldSettingsMarker(CurrentProfileSchema, DateTimeOffset.UtcNow, "PalWorldSettings.ini");
+        await files.WriteJsonAsync(context.StatePaths.WorldSettingsMarkerPath, marker, keepPrevious: true, cancellationToken: cancellationToken);
         await log.WriteAsync("Initialized per-save world-settings profiles.", cancellationToken);
     }
 
@@ -121,7 +115,7 @@ public sealed partial class WorldSettingsService(PalContext context, LoggingServ
         if (!File.Exists(context.StatePaths.NewWorldDefaultsPath)) return values;
 
         await using var stream = new FileStream(context.StatePaths.NewWorldDefaultsPath, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, true);
-        var overrides = await JsonSerializer.DeserializeAsync<Dictionary<string, string>>(stream, JsonOptions, cancellationToken)
+        var overrides = await JsonSerializer.DeserializeAsync(stream, ManagerJson.Default.Info<Dictionary<string, string>>(), cancellationToken)
             ?? throw new InvalidOperationException("新世界默认设置覆盖文件为空。");
         foreach (var pair in overrides)
         {
@@ -154,7 +148,7 @@ public sealed partial class WorldSettingsService(PalContext context, LoggingServ
         CheckSession();
         var oldProfile = await File.ReadAllBytesAsync(profilePath, cancellationToken);
         var profile = NewProfile(slot.Id, slot.WorldGuid, slot.Tag, FilterValues(result.ProfileValues, ProfileDefinitions));
-        var updated = JsonSerializer.SerializeToUtf8Bytes(profile, JsonOptions);
+        var updated = JsonSerializer.SerializeToUtf8Bytes(profile, ManagerJson.Default.WorldSettingsProfile);
         await files.WriteBytesAsync(profilePath, updated, true, cancellationToken, beforeCommit: CheckSession);
         try
         {
@@ -188,37 +182,6 @@ public sealed partial class WorldSettingsService(PalContext context, LoggingServ
         await WriteProfileAtomicAsync(GetProfilePath(slot.Id), profile, cancellationToken, overwrite: true);
     }
 
-    public async Task CreateProfileForNewSlotAsync(
-        int slotId,
-        string worldGuid,
-        string tag,
-        NewWorldSettingsChoice choice,
-        int activeSlotId,
-        string activeWorldGuid,
-        CancellationToken cancellationToken = default)
-    {
-        Dictionary<string, string> values = choice.Mode switch
-        {
-            NewWorldSettingsMode.GameDefaults => await GetDefaultValuesAsync(cancellationToken),
-            NewWorldSettingsMode.Custom when choice.CustomValues is not null => FilterValues(choice.CustomValues, ProfileDefinitions),
-            NewWorldSettingsMode.Custom => throw new InvalidOperationException("新存档的自定义世界设置尚未完成。 "),
-            _ => new Dictionary<string, string>((await LoadProfileAsync(activeSlotId, activeWorldGuid, cancellationToken)).Values, StringComparer.OrdinalIgnoreCase)
-        };
-        var profile = NewProfile(slotId, worldGuid, tag, values);
-        var profilePath = GetProfilePath(slotId);
-        await WriteProfileAtomicAsync(profilePath, profile, cancellationToken, overwrite: false);
-        try
-        {
-            if (choice.GlobalValues is not null)
-                await ApplyValuesToIniAsync(FilterValues(choice.GlobalValues, GlobalDefinitions), cancellationToken);
-        }
-        catch
-        {
-            if (File.Exists(profilePath)) File.Delete(profilePath);
-            throw;
-        }
-    }
-
     public async Task<Dictionary<string, string>> PrepareNewWorldRuntimeAsync(
         NewWorldSettingsChoice choice,
         int activeSlotId,
@@ -250,9 +213,6 @@ public sealed partial class WorldSettingsService(PalContext context, LoggingServ
     public Task<byte[]> CaptureRuntimeIniAsync(CancellationToken cancellationToken = default) =>
         File.ReadAllBytesAsync(context.ServerPaths.SettingsPath, cancellationToken);
 
-    public Task RestoreRuntimeIniAsync(byte[] content, CancellationToken cancellationToken = default) =>
-        WriteBytesAtomicAsync(context.ServerPaths.SettingsPath, content, cancellationToken);
-
     public Task<WorldSettingsProfile> LoadProfileAsync(int slotId, string expectedWorldGuid, CancellationToken cancellationToken = default) =>
         ReadProfileAsync(slotId, expectedWorldGuid, false, cancellationToken);
 
@@ -263,7 +223,7 @@ public sealed partial class WorldSettingsService(PalContext context, LoggingServ
         try
         {
             await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, true);
-            var profile = await JsonSerializer.DeserializeAsync<WorldSettingsProfile>(stream, JsonOptions, cancellationToken)
+            var profile = await JsonSerializer.DeserializeAsync(stream, ManagerJson.Default.WorldSettingsProfile, cancellationToken)
                 ?? throw new InvalidOperationException("profile 内容为空。 ");
             if (profile.SchemaVersion is < 1 or > CurrentProfileSchema || profile.SlotId != slotId ||
                 !string.Equals(profile.WorldGuid, expectedWorldGuid, StringComparison.OrdinalIgnoreCase))
@@ -306,12 +266,6 @@ public sealed partial class WorldSettingsService(PalContext context, LoggingServ
         }
         // A setting already required by the old schema must still be present and valid.
         return NewProfile(slot.Id, slot.WorldGuid, slot.Tag, values);
-    }
-
-    public async Task RestoreProfileSnapshotAsync(SaveSlot slot, WorldSettingsProfile profile, CancellationToken cancellationToken = default)
-    {
-        var prepared = await PrepareProfileSnapshotAsync(slot, profile, cancellationToken);
-        await WritePreparedProfileSnapshotAsync(slot, prepared, cancellationToken);
     }
 
     internal async Task WritePreparedProfileSnapshotAsync(SaveSlot slot, WorldSettingsProfile profile, CancellationToken cancellationToken)
@@ -391,7 +345,7 @@ public sealed partial class WorldSettingsService(PalContext context, LoggingServ
             try
             {
                 await using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, true);
-                profile = await JsonSerializer.DeserializeAsync<WorldSettingsProfile>(stream, JsonOptions, cancellationToken);
+                profile = await JsonSerializer.DeserializeAsync(stream, ManagerJson.Default.WorldSettingsProfile, cancellationToken);
             }
             catch (JsonException exception)
             {
@@ -425,8 +379,5 @@ public sealed partial class WorldSettingsService(PalContext context, LoggingServ
         WorldSettingsValueValidator.ValidateProfile(values);
 
     private Task WriteProfileAtomicAsync(string path, WorldSettingsProfile profile, CancellationToken cancellationToken, bool overwrite) =>
-        files.WriteJsonAsync(path, profile, JsonOptions, keepPrevious: overwrite, cancellationToken: cancellationToken, createOnly: !overwrite);
-
-    private Task WriteBytesAtomicAsync(string path, byte[] content, CancellationToken cancellationToken) =>
-        files.WriteBytesAsync(path, content, keepPrevious: true, cancellationToken: cancellationToken);
+        files.WriteJsonAsync(path, profile, keepPrevious: overwrite, cancellationToken: cancellationToken, createOnly: !overwrite);
 }

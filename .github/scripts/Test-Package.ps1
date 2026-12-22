@@ -26,3 +26,6 @@ $assets = Get-ChildItem -LiteralPath $env:DOTNET_BUNDLE_EXTRACT_BASE_DIR -File -
 foreach ($required in 'System.Private.CoreLib.dll', 'Microsoft.UI.Xaml.dll', 'ManagerIconCircular.png') {
     if ($assets.Name -notcontains $required) { throw "Missing bundled dependency: $required" }
 }
+foreach ($unused in 'DirectML.dll', 'onnxruntime.dll', 'Microsoft.Windows.Search.dll', 'Microsoft.Windows.Widgets.dll') {
+    if ($assets.Name -contains $unused) { throw "Unexpected bundled dependency: $unused" }
+}

@@ -6,7 +6,6 @@ namespace HaoHaoTianTian.PalHR.Services;
 // Attaches an existing PalServer without copying or changing any game save.
 public sealed class ServerStateService(AppPaths app, SafeFileService files)
 {
-    private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
 
     public string MarkerPath(RegisteredServer server) =>
         Path.Combine(ServerStatePaths.ForRegisteredServer(app, server).StateRoot, "StateActivation.json");
@@ -34,7 +33,7 @@ public sealed class ServerStateService(AppPaths app, SafeFileService files)
         }
 
         StateActivationRecord marker;
-        try { marker = await ReadRequiredAsync<StateActivationRecord>(markerPath, cancellationToken); }
+        try { marker = await ManagerJson.ReadRequiredAsync<StateActivationRecord>(markerPath, cancellationToken); }
         catch (Exception error) { return new(ServerStateKind.InvalidState, $"激活记录无效：{error.Message}", server); }
         // Migrated is a persisted value in previously activated installations, not a setup path.
         if (marker.SchemaVersion != 1 || marker.ServerId != server.Id ||
@@ -142,12 +141,8 @@ public sealed class ServerStateService(AppPaths app, SafeFileService files)
                     Values = new Dictionary<string, string>(values, StringComparer.OrdinalIgnoreCase)
                 }, cancellationToken: cancellationToken);
             }
-            await files.WriteJsonAsync(stageContext.StatePaths.WorldSettingsMarkerPath, new
-            {
-                schemaVersion = WorldSettingsService.CurrentProfileSchema,
-                completedAtUtc = DateTimeOffset.UtcNow,
-                source = "attach-existing-server"
-            }, cancellationToken: cancellationToken);
+            await files.WriteJsonAsync(stageContext.StatePaths.WorldSettingsMarkerPath,
+                new WorldSettingsMarker(WorldSettingsService.CurrentProfileSchema, DateTimeOffset.UtcNow, "attach-existing-server"), cancellationToken: cancellationToken);
             await ValidateStateAsync(stage, server, cancellationToken);
             await files.WriteJsonAsync(Path.Combine(stage, "StateActivation.json"), new StateActivationRecord
             {
@@ -269,7 +264,7 @@ public sealed class ServerStateService(AppPaths app, SafeFileService files)
 
     internal static async Task ValidateStateAsync(string root, RegisteredServer server, CancellationToken cancellationToken, bool checkGameFiles = true)
     {
-        var registry = await ReadRequiredAsync<SaveSlotRegistry>(Path.Combine(root, "SaveSlots.json"), cancellationToken);
+        var registry = await ManagerJson.ReadRequiredAsync<SaveSlotRegistry>(Path.Combine(root, "SaveSlots.json"), cancellationToken);
         if (registry.Version != 2 || registry.Slots is null || registry.Slots.Count == 0 ||
             !registry.Slots.Any(slot => slot.Id == registry.ActiveSlotId) ||
             registry.Slots.Select(slot => slot.Id).Distinct().Count() != registry.Slots.Count ||
@@ -285,7 +280,7 @@ public sealed class ServerStateService(AppPaths app, SafeFileService files)
                 Path.Combine(new ServerPaths(server.ServerRoot).SaveRoot, slot.ParkedFolder);
             if (checkGameFiles && !File.Exists(Path.Combine(worldRoot, slot.WorldGuid, "Level.sav")))
                 throw new InvalidOperationException($"存档 {slot.Id} 的世界文件不存在。");
-            var profile = await ReadRequiredAsync<WorldSettingsProfile>(Path.Combine(root, "WorldSettings", $"slot-{slot.Id:D3}.json"), cancellationToken);
+            var profile = await ManagerJson.ReadRequiredAsync<WorldSettingsProfile>(Path.Combine(root, "WorldSettings", $"slot-{slot.Id:D3}.json"), cancellationToken);
             if (profile.SchemaVersion is < 1 or > WorldSettingsService.CurrentProfileSchema ||
                 profile.SlotId != slot.Id || !profile.WorldGuid.Equals(slot.WorldGuid, StringComparison.OrdinalIgnoreCase) ||
                 profile.Values is null)
@@ -299,12 +294,12 @@ public sealed class ServerStateService(AppPaths app, SafeFileService files)
                 await worldSettings.LoadProfileAsync(slot.Id, slot.WorldGuid, cancellationToken);
             }
         }
-        var settings = await ReadRequiredAsync<ManagerSettings>(Path.Combine(root, "ManagerSettings.json"), cancellationToken);
+        var settings = await ManagerJson.ReadRequiredAsync<ManagerSettings>(Path.Combine(root, "ManagerSettings.json"), cancellationToken);
         if (settings.Version is < 1 or > 2 || settings.IdleShutdownMinutes is < 1 or > 1440)
             throw new InvalidOperationException("ManagerSettings.json 无效。");
-        var activity = await ReadRequiredAsync<PlayerActivityDocument>(Path.Combine(root, "PlayerActivity.json"), cancellationToken);
+        var activity = await ManagerJson.ReadRequiredAsync<PlayerActivityDocument>(Path.Combine(root, "PlayerActivity.json"), cancellationToken);
         if (activity.Version != 1 || activity.Worlds is null) throw new InvalidOperationException("PlayerActivity.json 无效。");
-        var builds = await ReadRequiredAsync<BuildStateDocument>(Path.Combine(root, "WorldBuildState.json"), cancellationToken);
+        var builds = await ManagerJson.ReadRequiredAsync<BuildStateDocument>(Path.Combine(root, "WorldBuildState.json"), cancellationToken);
         if (builds.SchemaVersion != 1 || builds.Worlds is null) throw new InvalidOperationException("WorldBuildState.json 无效。");
         var markerPath = new ServerStatePaths(root).WorldSettingsMarkerPath;
         if (!File.Exists(markerPath)) throw new InvalidOperationException("缺少世界设置初始化记录。");
@@ -317,15 +312,7 @@ public sealed class ServerStateService(AppPaths app, SafeFileService files)
         // snapshot metadata are checked when they are selected, not on every startup.
         var defaultsPath = new ServerStatePaths(root).NewWorldDefaultsPath;
         if (File.Exists(defaultsPath))
-            await ReadRequiredAsync<Dictionary<string, string>>(defaultsPath, cancellationToken);
-    }
-
-    private static async Task<T> ReadRequiredAsync<T>(string path, CancellationToken cancellationToken)
-    {
-        if (!File.Exists(path)) throw new FileNotFoundException("缺少必需的管理状态文件。", path);
-        await using var stream = File.OpenRead(path);
-        return await JsonSerializer.DeserializeAsync<T>(stream, JsonOptions, cancellationToken)
-            ?? throw new InvalidOperationException($"{Path.GetFileName(path)} 内容为空。");
+            await ManagerJson.ReadRequiredAsync<Dictionary<string, string>>(defaultsPath, cancellationToken);
     }
 }
 

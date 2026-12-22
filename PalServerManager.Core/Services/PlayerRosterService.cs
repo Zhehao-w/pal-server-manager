@@ -6,7 +6,6 @@ namespace HaoHaoTianTian.PalHR.Services;
 
 public sealed class PlayerRosterService(PalContext context, SafeFileService files) : IDisposable
 {
-    private static readonly JsonSerializerOptions JsonOptions = new() { WriteIndented = true };
     private readonly SemaphoreSlim _gate = new(1, 1);
     private PlayerActivityDocument? _document;
     private string? _worldGuid;
@@ -109,7 +108,7 @@ public sealed class PlayerRosterService(PalContext context, SafeFileService file
         try
         {
             await using var stream = new FileStream(context.StatePaths.PlayerActivityPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 4096, true);
-            _document = await JsonSerializer.DeserializeAsync<PlayerActivityDocument>(stream, JsonOptions, cancellationToken).ConfigureAwait(false)
+            _document = await JsonSerializer.DeserializeAsync(stream, ManagerJson.Default.PlayerActivityDocument, cancellationToken).ConfigureAwait(false)
                 ?? throw new InvalidOperationException("PlayerActivity.json 为空。");
             _document.Worlds ??= [];
             foreach (var world in _document.Worlds.Values) world.Players ??= [];
@@ -306,7 +305,7 @@ public sealed class PlayerRosterService(PalContext context, SafeFileService file
         // Run the persistence pipeline on the thread pool so a synchronous shutdown
         // wait can never form a UI-context cycle with the refresh gate.
         await Task.Run(
-            () => files.WriteJsonAsync(context.StatePaths.PlayerActivityPath, _document, JsonOptions, keepPrevious: true, cancellationToken: cancellationToken),
+            () => files.WriteJsonAsync(context.StatePaths.PlayerActivityPath, _document, keepPrevious: true, cancellationToken: cancellationToken),
             cancellationToken).ConfigureAwait(false);
         _dirty = false;
     }
@@ -314,7 +313,7 @@ public sealed class PlayerRosterService(PalContext context, SafeFileService file
     private void SaveDocument()
     {
         if (!_dirty || _document is null) return;
-        Task.Run(() => files.WriteJsonAsync(context.StatePaths.PlayerActivityPath, _document, JsonOptions, keepPrevious: true))
+        Task.Run(() => files.WriteJsonAsync(context.StatePaths.PlayerActivityPath, _document, keepPrevious: true))
             .GetAwaiter().GetResult();
         _dirty = false;
     }

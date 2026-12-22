@@ -1,3 +1,4 @@
+using System.Text.Json;
 using HaoHaoTianTian.PalHR.Models;
 using HaoHaoTianTian.PalHR.Services;
 
@@ -96,7 +97,7 @@ internal static partial class RegressionCases
             _ => throw new InvalidOperationException("source path must not block itself"));
         // Preview markers used to include a destination; existing markers remain valid after a move.
         var marker = Path.Combine(context.StatePaths.StateRoot, "PreviousSteamInstall.json");
-        await files.WriteJsonAsync(marker, new { SourceRoot = oldRoot, NewRoot = newRoot });
+        await files.WriteJsonAsync(marker, JsonSerializer.SerializeToElement(new { SourceRoot = oldRoot, NewRoot = newRoot }));
         var movedRoot = Path.Combine(root, "Relocated");
         Directory.Move(newRoot, movedRoot);
         var moved = await registry.RelocateAsync(relocated.Id, new ServerPaths(movedRoot).ServerExe);

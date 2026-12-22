@@ -100,7 +100,7 @@ public static class WorldSettingsEditorDialog
         var baseline = new Dictionary<string, string>();
         string Value(WorldSettingDefinition definition)
         {
-            try { return ReadControls([definition], controls)[definition.Key]; }
+            try { return ReadControls(new[] { definition }, controls)[definition.Key]; }
             catch (InvalidOperationException) { return "\0"; }
         }
         var populating = false;
@@ -138,7 +138,7 @@ public static class WorldSettingsEditorDialog
             if (!filter.Items.Contains(def.Category)) filter.Items.Add(def.Category);
             reset.Click += async (_, _) =>
             {
-                try { PopulateControls([def], await service.GetDefaultValuesAsync(), controls); }
+                try { PopulateControls(new[] { def }, await service.GetDefaultValuesAsync(), controls); }
                 catch (Exception ex) { status.Text = ex.Message; }
             };
             switch (controls[def.Key])

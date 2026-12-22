@@ -168,7 +168,7 @@ public sealed partial class SaveSelectorWindow : Window
         {
             var candidate = await ShowDiscoveryAsync(new WorldDiscoveryReport(_migrationCandidates, []));
             if (candidate is null) return;
-            await ImportSelectedAsync(await _slots.LoadAsync(), [candidate]);
+            await ImportSelectedAsync(await _slots.LoadAsync(), new[] { candidate });
             await RefreshMigrationNoticeAsync();
         }
         catch (Exception error) { ViewModel.Feedback = "导入存档失败：" + error.Message; }
@@ -215,7 +215,7 @@ public sealed partial class SaveSelectorWindow : Window
             }
             var candidate = await ShowDiscoveryAsync(report);
             if (candidate is null) return;
-            await ImportSelectedAsync(registry, [candidate]);
+            await ImportSelectedAsync(registry, new[] { candidate });
         }
         catch (Exception error) { ViewModel.Feedback = "扫描或导入失败：" + error.Message; }
         finally { ViewModel.IsBusy = false; }

@@ -43,7 +43,7 @@ public sealed class PalServerBuildService(PalContext context, SafeFileService fi
         try
         {
             await using var stream = new FileStream(context.StatePaths.BuildStatePath, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, true);
-            return await JsonSerializer.DeserializeAsync<BuildStateDocument>(stream, SafeFileService.DefaultJsonOptions, cancellationToken)
+            return await JsonSerializer.DeserializeAsync(stream, ManagerJson.Default.BuildStateDocument, cancellationToken)
                    ?? throw new InvalidOperationException("版本状态文件为空。");
         }
         catch (JsonException exception) { throw new InvalidOperationException($"WorldBuildState.json 已损坏：{exception.Message}", exception); }

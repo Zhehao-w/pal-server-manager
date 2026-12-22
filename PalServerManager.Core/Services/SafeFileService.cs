@@ -7,11 +7,10 @@ namespace HaoHaoTianTian.PalHR.Services;
 public sealed class SafeFileService
 {
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> Gates = new(StringComparer.OrdinalIgnoreCase);
-    public static readonly JsonSerializerOptions DefaultJsonOptions = new() { WriteIndented = true };
 
-    public async Task WriteJsonAsync<T>(string path, T value, JsonSerializerOptions? options = null, bool keepPrevious = false, CancellationToken cancellationToken = default, bool createOnly = false)
+    public async Task WriteJsonAsync<T>(string path, T value, System.Text.Json.Serialization.Metadata.JsonTypeInfo<T>? typeInfo = null, bool keepPrevious = false, CancellationToken cancellationToken = default, bool createOnly = false)
     {
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(value, options ?? DefaultJsonOptions);
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(value, typeInfo ?? ManagerJson.Default.Info<T>());
         await WriteBytesAsync(path, bytes, keepPrevious, cancellationToken, createOnly);
     }
 

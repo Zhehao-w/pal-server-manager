@@ -212,7 +212,7 @@ public sealed partial class WorldDiscoveryService(ServerPaths server, ServerStat
             try
             {
                 await using var stream = File.OpenRead(path);
-                var profile = await JsonSerializer.DeserializeAsync<WorldSettingsProfile>(stream, cancellationToken: ct)
+                var profile = await JsonSerializer.DeserializeAsync(stream, ManagerJson.Default.WorldSettingsProfile, ct)
                     ?? throw new JsonException("设置档为空。");
                 if (profile.SlotId != slot.Id || !string.Equals(profile.WorldGuid, slot.WorldGuid, StringComparison.OrdinalIgnoreCase))
                     results.Add(new(slot.Id, path, WorldProfileStatus.ProfileIdentityMismatch, "设置档编号或 UID 与登记不一致；不可猜测归属。"));

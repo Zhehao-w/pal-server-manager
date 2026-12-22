@@ -12,7 +12,6 @@ public sealed class PortableStateService(AppPaths legacyPaths)
 {
     private const string ReceiptName = ".portable-migration.json";
     private static readonly StringComparer PathComparer = StringComparer.OrdinalIgnoreCase;
-    private static readonly JsonSerializerOptions ReadOptions = new() { PropertyNameCaseInsensitive = true };
     private readonly SafeFileService _files = new();
     public AppPaths LegacyPaths { get; } = legacyPaths;
     public AppPaths PortablePaths { get; } = legacyPaths with { LocalStateRoot = Path.Combine(legacyPaths.InstallRoot, "Data") };
@@ -29,7 +28,7 @@ public sealed class PortableStateService(AppPaths legacyPaths)
     // The choice is tied to this installation and this counterpart, not a
     // global default that can silently choose another data set after moving the Manager.
     private string ChoicePath => Path.Combine(PortablePaths.InstallRoot, ".data-location.json");
-    private sealed record RootPreference(int Version, string Machine, string Source, string Destination, bool UsePortable, string OtherRegistry);
+    internal sealed record RootPreference(int Version, string Machine, string Source, string Destination, bool UsePortable, string OtherRegistry);
 
     // A remembered root disappearing is different from a first launch with one data set.
     public async Task<AppPaths?> ResolveAsync(CancellationToken ct = default)
@@ -39,7 +38,7 @@ public sealed class PortableStateService(AppPaths legacyPaths)
         {
             try
             {
-                var value = await ReadAsync<RootPreference>(ChoicePath, ct);
+                var value = await ManagerJson.ReadRequiredAsync<RootPreference>(ChoicePath, ct);
                 var selected = value.UsePortable ? PortablePaths : LegacyPaths;
                 if (value.Version != 1 || !HasState(selected)) return null;
                 if (choice == StateRootChoice.ExplicitChoiceRequired)
@@ -73,7 +72,7 @@ public sealed class PortableStateService(AppPaths legacyPaths)
         {
             var state = ServerStatePaths.ForRegisteredServer(paths, server);
             var count = File.Exists(state.RegistryPath)
-                ? (await ReadAsync<SaveSlotRegistry>(state.RegistryPath, default)).Slots.Count : 0;
+                ? (await ManagerJson.ReadRequiredAsync<SaveSlotRegistry>(state.RegistryPath, default)).Slots.Count : 0;
             summaries.Add($"{server.DisplayName} · {count} 个世界");
         }
         var modified = File.GetLastWriteTime(paths.ServerRegistryPath);
@@ -93,7 +92,7 @@ public sealed class PortableStateService(AppPaths legacyPaths)
         var preference = new RootPreference(1, Environment.MachineName, Source, Destination, portable, fingerprint);
         if (File.Exists(ChoicePath))
         {
-            try { if (await ReadAsync<RootPreference>(ChoicePath, ct) == preference) return; }
+            try { if (await ManagerJson.ReadRequiredAsync<RootPreference>(ChoicePath, ct) == preference) return; }
             catch (JsonException) { } // Replace an unreadable preference after explicit selection.
         }
         await _files.WriteJsonAsync(ChoicePath, preference, cancellationToken: ct);
@@ -218,7 +217,7 @@ public sealed class PortableStateService(AppPaths legacyPaths)
         CheckLocations();
         await ValidateAsync(LegacyPaths, ct);
         await ValidateAsync(PortablePaths, ct);
-        var receipt = await ReadAsync<Receipt>(Path.Combine(Destination, ReceiptName), ct);
+        var receipt = await ManagerJson.ReadRequiredAsync<Receipt>(Path.Combine(Destination, ReceiptName), ct);
         if (receipt.Version != 1 || !PathComparer.Equals(Source, receipt.Source) ||
             !Same(receipt.Snapshot, await ReadSnapshotAsync(Source, ct)) ||
             !Same(receipt.Snapshot, await ReadSnapshotAsync(Destination, ct, skipReceipt: true), ignoreStartupLog: true))
@@ -298,22 +297,13 @@ public sealed class PortableStateService(AppPaths legacyPaths)
             var state = ServerStatePaths.ForRegisteredServer(paths, server);
             if (!HasData(state.StateRoot)) continue; // Registered but not yet initialized.
             RejectReparseTree(state.StateRoot);
-            var marker = await ReadAsync<StateActivationRecord>(Path.Combine(state.StateRoot, "StateActivation.json"), ct);
+            var marker = await ManagerJson.ReadRequiredAsync<StateActivationRecord>(Path.Combine(state.StateRoot, "StateActivation.json"), ct);
             if (marker.SchemaVersion != 1 || !PathComparer.Equals(marker.ServerId, server.Id) ||
                 marker.Mode is not ("Migrated" or "NewWorld" or "AttachedExisting" or "EmptyNoWorld"))
                 throw new InvalidOperationException("服务器激活记录无效。");
             if (marker.Mode == "EmptyNoWorld") continue;
             await ServerStateService.ValidateStateAsync(state.StateRoot, server, ct, checkGameFiles: false);
         }
-    }
-
-    private static async Task<T> ReadAsync<T>(string path, CancellationToken ct)
-    {
-        RejectReparse(path);
-        await using var stream = File.OpenRead(path);
-        var result = await JsonSerializer.DeserializeAsync<T>(stream, ReadOptions, ct);
-        if (result is null) throw new InvalidOperationException($"缺少数据文件 {Path.GetFileName(path)}.");
-        return result;
     }
 
     private static void RejectPending(string root)
@@ -350,9 +340,9 @@ public sealed class PortableStateService(AppPaths legacyPaths)
         return false;
     }
 
-    private sealed record Entry(string Name, long Length, string Digest);
-    private sealed record Snapshot(string[] Directories, Entry[] Files);
-    private sealed record Receipt(int Version, string Source, Snapshot Snapshot);
+    internal sealed record Entry(string Name, long Length, string Digest);
+    internal sealed record Snapshot(string[] Directories, Entry[] Files);
+    internal sealed record Receipt(int Version, string Source, Snapshot Snapshot);
 
     private static async Task<Snapshot> ReadSnapshotAsync(string root, CancellationToken ct, bool skipReceipt = false)
     {

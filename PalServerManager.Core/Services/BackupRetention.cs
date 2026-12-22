@@ -27,14 +27,14 @@ public sealed record BackupRetention(bool Enabled = true, int Updates = 3, int R
 public sealed partial class BackupService
 {
     private string RetentionPath => Path.Combine(context.StatePaths.StateRoot, "BackupRetention.json");
-    private sealed record RetentionState(BackupRetention Policy, DateOnly? LastCheck);
+    internal sealed record RetentionState(BackupRetention Policy, DateOnly? LastCheck);
     private readonly SemaphoreSlim cleanupGate = new(1, 1);
 
     private async Task<RetentionState> ReadRetentionAsync()
     {
         PathSafety.RejectReparse(RetentionPath);
         if (!File.Exists(RetentionPath)) return new(new(), null);
-        var state = JsonSerializer.Deserialize<RetentionState>(await File.ReadAllBytesAsync(RetentionPath));
+        var state = JsonSerializer.Deserialize(await File.ReadAllBytesAsync(RetentionPath), ManagerJson.Default.RetentionState);
         if (state?.Policy is null) throw new InvalidDataException("备份清理设置无效，已暂停清理。");
         state.Policy.Validate();
         return state;
