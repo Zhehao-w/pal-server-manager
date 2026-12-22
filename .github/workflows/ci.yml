@@ -17,6 +17,12 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Check release version consistency
+        shell: pwsh
+        run: |
+          [xml]$project = Get-Content ./PalServerManager.WinUI/PalServerManager.WinUI.csproj -Raw
+          $version = $project.SelectSingleNode('/Project/PropertyGroup/Version').InnerText
+          ./.github/scripts/Verify-ReleaseVersion.ps1 -Tag "v$version"
       - uses: ./.github/actions/build
       - name: Upload tested Windows executable
         uses: actions/upload-artifact@v4

@@ -19,7 +19,9 @@ $expected = @{
     FileVersion = $expectedFileVersion
 }
 foreach ($name in $expected.Keys) {
-    $actual = [string]$project.Project.PropertyGroup.$name
+    $nodes = $project.SelectNodes("/Project/PropertyGroup/$name")
+    if ($nodes.Count -ne 1) { throw "Expected exactly one $name in the WinUI project" }
+    $actual = $nodes[0].InnerText.Trim()
     if ($actual -cne $expected[$name]) {
         throw "$name is '$actual'; expected '$($expected[$name])' for $Tag"
     }
