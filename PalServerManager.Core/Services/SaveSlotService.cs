@@ -7,7 +7,6 @@ namespace HaoHaoTianTian.PalHR.Services;
 
 public sealed partial class SaveSlotService(PalContext context, ServerProcessService processes, LoggingService log, SafeFileService files)
 {
-
     public async Task<SaveSlotRegistry> LoadAsync(CancellationToken cancellationToken = default)
     {
         if (!File.Exists(context.StatePaths.RegistryPath))

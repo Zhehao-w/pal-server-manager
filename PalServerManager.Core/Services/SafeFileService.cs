@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
 
 namespace HaoHaoTianTian.PalHR.Services;
 
@@ -8,7 +9,7 @@ public sealed class SafeFileService
 {
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> Gates = new(StringComparer.OrdinalIgnoreCase);
 
-    public async Task WriteJsonAsync<T>(string path, T value, System.Text.Json.Serialization.Metadata.JsonTypeInfo<T>? typeInfo = null, bool keepPrevious = false, CancellationToken cancellationToken = default, bool createOnly = false)
+    public async Task WriteJsonAsync<T>(string path, T value, JsonTypeInfo<T>? typeInfo = null, bool keepPrevious = false, CancellationToken cancellationToken = default, bool createOnly = false)
     {
         var bytes = JsonSerializer.SerializeToUtf8Bytes(value, typeInfo ?? ManagerJson.Default.Info<T>());
         await WriteBytesAsync(path, bytes, keepPrevious, cancellationToken, createOnly);

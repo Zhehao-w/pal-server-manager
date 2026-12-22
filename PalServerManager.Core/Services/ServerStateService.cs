@@ -6,7 +6,6 @@ namespace HaoHaoTianTian.PalHR.Services;
 // Attaches an existing PalServer without copying or changing any game save.
 public sealed class ServerStateService(AppPaths app, SafeFileService files)
 {
-
     public string MarkerPath(RegisteredServer server) =>
         Path.Combine(ServerStatePaths.ForRegisteredServer(app, server).StateRoot, "StateActivation.json");
 

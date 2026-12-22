@@ -24,6 +24,25 @@ public partial class App : Application
         UnhandledException += (_, args) => System.Diagnostics.Debug.WriteLine(args.Exception);
     }
 
+    // Run through the published serializer, including trim and reflection settings.
+    private static async Task<bool> VerifySettingsAsync()
+    {
+        var root = Directory.CreateTempSubdirectory("PalServerManager-check-").FullName;
+        var context = new PalContext(AppPaths.ForExplicitRoots(Path.Combine(root, "App"), Path.Combine(root, "Data")),
+            new ServerPaths(Path.Combine(root, "Server")), new ServerStatePaths(root));
+        try
+        {
+            var settings = new SettingsService(context, new SafeFileService());
+            await settings.SaveAsync(new ManagerSettings { IdleShutdownMinutes = 37 });
+            return (await settings.LoadAsync()).IdleShutdownMinutes == 37;
+        }
+        finally
+        {
+            File.Delete(context.StatePaths.ManagerSettingsPath);
+            Directory.Delete(root);
+        }
+    }
+
     protected override async void OnLaunched(LaunchActivatedEventArgs args)
     {
         // Exercise WinUI initialization and bundled resources without loading any user state.
@@ -33,7 +52,8 @@ public partial class App : Application
             var expected = Path.Combine(Environment.CurrentDirectory, "Data");
             var portable = new PortableStateService(app).PortablePaths;
             var valid = PathSafety.PathsEqual(expected, portable.LocalStateRoot)
-                && Resources["CompactPalButtonStyle"] is Style && ManagerDialogs.Notices().Length > 0;
+                && Resources["CompactPalButtonStyle"] is Style && ManagerDialogs.Notices().Length > 0
+                && await VerifySettingsAsync();
             Environment.Exit(valid ? 0 : 1);
             return;
         }

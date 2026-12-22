@@ -5,7 +5,6 @@ namespace HaoHaoTianTian.PalHR.Services;
 
 public sealed class SettingsService(PalContext context, SafeFileService files)
 {
-
     public async Task<ManagerSettings> LoadAsync(CancellationToken cancellationToken = default)
     {
         if (!File.Exists(context.StatePaths.ManagerSettingsPath)) return new ManagerSettings();
