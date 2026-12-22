@@ -17,17 +17,21 @@ public sealed partial class MainWindow : Window
     private readonly StartupChoice? _startupChoice;
     private readonly Func<XamlRoot, Task> _showDataLocationAsync;
     private readonly ServerManagerService _manager;
+    private readonly string _serverRoot;
+    private readonly SteamUpdateNotice _steamNotice;
     private readonly AppWindow _appWindow;
     private bool _initialized;
     private bool _allowClose;
 
-    public MainWindow(MainViewModel viewModel, WorldSettingsService worldSettings, ServerManagerService manager, StartupChoice? startupChoice, Func<XamlRoot, Task> showDataLocationAsync)
+    public MainWindow(MainViewModel viewModel, WorldSettingsService worldSettings, ServerManagerService manager, string serverRoot, StartupChoice? startupChoice, Func<XamlRoot, Task> showDataLocationAsync)
     {
         ViewModel = viewModel;
         _startupChoice = startupChoice;
         _showDataLocationAsync = showDataLocationAsync;
         _manager = manager;
+        _serverRoot = serverRoot;
         InitializeComponent();
+        _steamNotice = new SteamUpdateNotice(SteamUpdateNoticeButton, serverRoot);
         VersionRun.Text = $"v{App.Version}";
         Title = $"{App.ProductName} · v{App.Version}";
         ExtendsContentIntoTitleBar = true;
@@ -59,7 +63,7 @@ public sealed partial class MainWindow : Window
         };
         _appWindow.Closing += AppWindow_Closing;
         Activated += MainWindow_Activated;
-        Closed += (_, _) => ViewModel.Dispose();
+        Closed += (_, _) => { _steamNotice.Dispose(); ViewModel.Dispose(); };
     }
 
     private void AppTitleBar_Loaded(object sender, RoutedEventArgs e) => UpdateTitleBarInset();
@@ -95,6 +99,7 @@ public sealed partial class MainWindow : Window
     {
         if (_initialized) return;
         _initialized = true;
+        _steamNotice.Start(periodic: true);
         await ViewModel.InitializeAsync();
         if (_startupChoice is not null) await ViewModel.ExecuteStartupChoiceAsync(_startupChoice);
     }
@@ -144,6 +149,18 @@ public sealed partial class MainWindow : Window
 
     private async void OpenServerSetup_Click(object sender, RoutedEventArgs e) =>
         await OpenSettingsAsync(() => DataLocationDialog.OpenSetupAsync(RootGrid.XamlRoot, ViewModel.HasSchedule));
+
+    private async void OpenSteamUpdate_Click(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel.HasSchedule)
+        {
+            await new ContentDialog { XamlRoot = RootGrid.XamlRoot, Title = "先取消当前预约",
+                Content = DataLocationDialog.Line("服务器更新可能需要较长时间。为避免预约在更新期间触发，请先取消预约。"),
+                CloseButtonText = "知道了" }.ShowAsync();
+            return;
+        }
+        await OpenSettingsAsync(() => SteamServerDialogs.UpdateAsync(RootGrid.XamlRoot, _serverRoot, _manager, _steamNotice.Refresh));
+    }
 
     private async void OpenDataLocation_Click(object sender, RoutedEventArgs e) =>
         await OpenSettingsAsync(() => _showDataLocationAsync(RootGrid.XamlRoot));

@@ -32,6 +32,7 @@
           <Button.Flyout>
             <MenuFlyout>
               <MenuFlyoutItem Text="服务器设置…" Click="OpenServerSetup_Click" />
+              <MenuFlyoutItem Text="服务器更新…" Click="OpenSteamUpdate_Click" />
               <MenuFlyoutItem Text="数据位置…" Click="OpenDataLocation_Click" />
             </MenuFlyout>
           </Button.Flyout>
@@ -65,6 +66,8 @@
               <TextBlock Text="{x:Bind ViewModel.ServerState, Mode=OneWay}" FontSize="24" FontWeight="SemiBold" />
               <TextBlock Text="{x:Bind ViewModel.ServerIdentity, Mode=OneWay}" TextTrimming="CharacterEllipsis"
                          ToolTipService.ToolTip="{x:Bind ViewModel.ServerIdentity, Mode=OneWay}" Style="{StaticResource MetricLabelStyle}" />
+              <Button x:Name="SteamUpdateNoticeButton" Visibility="Collapsed" Content="有服务器更新" Click="OpenSteamUpdate_Click"
+                      Style="{StaticResource PrimaryPalButtonStyle}" Margin="0,4,0,0" />
             </StackPanel>
             <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="4">
               <TextBlock Text="当前世界" Style="{StaticResource MetricLabelStyle}" />

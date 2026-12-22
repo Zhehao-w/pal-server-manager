@@ -23,6 +23,8 @@ public sealed partial class SaveSelectorWindow : Window
     private readonly WorldDiscoveryService _discovery;
     private readonly WorldImportService _importer;
     private readonly ServerManagerService _manager;
+    private readonly string _serverRoot;
+    private readonly SteamUpdateNotice _steamNotice;
     private readonly Func<XamlRoot, Task> _showDataLocationAsync;
     private IReadOnlyList<WorldObservation> _migrationCandidates = [];
 
@@ -30,7 +32,7 @@ public sealed partial class SaveSelectorWindow : Window
 
     public SaveSelectorWindow(SaveSelectorViewModel viewModel, WorldSettingsService worldSettings,
         SaveSlotService slots, WorldDiscoveryService discovery, WorldImportService importer, ServerManagerService manager,
-        Func<XamlRoot, Task> showDataLocationAsync)
+        string serverRoot, Func<XamlRoot, Task> showDataLocationAsync)
     {
         ViewModel = viewModel;
         _worldSettings = worldSettings;
@@ -38,8 +40,10 @@ public sealed partial class SaveSelectorWindow : Window
         _discovery = discovery;
         _importer = importer;
         _manager = manager;
+        _serverRoot = serverRoot;
         _showDataLocationAsync = showDataLocationAsync;
         InitializeComponent();
+        _steamNotice = new SteamUpdateNotice(SteamUpdateNoticeButton, serverRoot);
         VersionRun.Text = $"v{App.Version}";
         Title = $"{App.ProductName} · 选择存档并启动 · v{App.Version}";
         ExtendsContentIntoTitleBar = true;
@@ -63,12 +67,16 @@ public sealed partial class SaveSelectorWindow : Window
         Activated += SaveSelectorWindow_Activated;
         Closed += (_, _) =>
         {
+            _steamNotice.Dispose();
             if (!_completed) _completion.TrySetResult(null);
         };
     }
 
     private async void OpenServerSetup_Click(object sender, RoutedEventArgs e) =>
         await OpenSettingsAsync(() => DataLocationDialog.OpenSetupAsync(RootGrid.XamlRoot));
+
+    private async void OpenSteamUpdate_Click(object sender, RoutedEventArgs e) =>
+        await OpenSettingsAsync(() => SteamServerDialogs.UpdateAsync(RootGrid.XamlRoot, _serverRoot, _manager, _steamNotice.Refresh));
 
     private async void ShowDataLocation_Click(object sender, RoutedEventArgs e) =>
         await OpenSettingsAsync(() => _showDataLocationAsync(RootGrid.XamlRoot));
@@ -114,6 +122,7 @@ public sealed partial class SaveSelectorWindow : Window
     {
         if (_initialized) return;
         _initialized = true;
+        _steamNotice.Start(periodic: false);
         await ViewModel.InitializeAsync();
         try { await RefreshMigrationNoticeAsync(); }
         catch (Exception error)

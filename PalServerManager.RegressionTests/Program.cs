@@ -29,6 +29,8 @@ var tests = new (string Name, Func<Task> Run)[]
     ("verified snapshot failures never replace live world", SnapshotFailureAsync),
     ("restore faults recover world or retain journal", RestoreFailureAsync),
     ("logical cross-volume restore uses only same-volume renames", LogicalCrossVolumeAsync),
+    ("SteamCMD build status, install paths and interruption marker", SteamCmdProviderAsync),
+    ("Steam desktop Saved copy and source preservation", SteamSavedMigrationAsync),
     ("server registry and broken-path relocation", RegistryFlowAsync),
     ("active relocation preserves ID and rejects unsafe target", ActiveRelocationAsync),
     ("portable data migration, root selection and verified cleanup", PortableStateMigrationAsync),

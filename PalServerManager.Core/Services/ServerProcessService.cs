@@ -74,6 +74,8 @@ public sealed class ServerProcessService(PalContext context, LoggingService log)
     internal async Task StartAsync(Launch launch, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        if (SteamCmdProvider.IsUpdatePending(context.ServerPaths.ServerRoot))
+            throw new InvalidOperationException("SteamCMD 更新尚未完成。请先重试更新，再启动。");
         RequireStopped();
         var startInfo = new ProcessStartInfo(context.ServerPaths.ServerExe)
         {
