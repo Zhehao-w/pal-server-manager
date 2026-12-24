@@ -30,10 +30,10 @@ public sealed partial class MainWindow : Window
         _manager = manager;
         _serverRoot = serverRoot;
         InitializeComponent();
-        _menu = new(() => ViewModel.IsBusy, busy => ViewModel.IsBusy = busy, ViewModel.ShowError, ViewModel.FlushSettingsAsync);
+        _menu = new(() => !ViewModel.Available, busy => ViewModel.IsBusy = busy, ViewModel.ShowError, ViewModel.FlushSettingsAsync);
         _menu.Populate(SettingsMenu, RootGrid, manager, serverRoot, showDataLocationAsync,
             OpenServerSetup_Click, OpenSteamUpdate_Click, BackupSpace_Click);
-        _steamNotice = new SteamUpdateNotice(UpdateBanner, SteamUpdateNoticeButton, serverRoot);
+        _steamNotice = new SteamUpdateNotice(UpdateBanner, SteamUpdateNoticeButton, UpdateStatus, serverRoot);
         VersionRun.Text = $"v{App.Version}";
         Title = $"{App.ProductName} · v{App.Version}";
         ExtendsContentIntoTitleBar = true;
@@ -161,6 +161,8 @@ public sealed partial class MainWindow : Window
     private async void OpenServerSetup_Click(object sender, RoutedEventArgs e) =>
         await _menu.RunAsync(() => DataLocationDialog.OpenSetupAsync(RootGrid.XamlRoot, ViewModel.HasSchedule));
 
+    private void RetryUpdate_Click(object sender, RoutedEventArgs e) => _steamNotice.Refresh();
+
     private async void OpenSteamUpdate_Click(object sender, RoutedEventArgs e)
     {
         if (ViewModel.HasSchedule)
@@ -180,14 +182,18 @@ public sealed partial class MainWindow : Window
         else await ViewModel.RefreshCommand.ExecuteAsync(null);
     }
 
-    private async void CheckStartupConfiguration_Click(object sender, RoutedEventArgs e) =>
-        await _menu.RunAsync(() => ServerConfigurationDialog.ShowAsync(RootGrid.XamlRoot, _manager));
+    private async void CheckStartupConfiguration_Click(object sender, RoutedEventArgs e)
+    {
+        var update = false;
+        if (await _menu.RunAsync(() => ServerConfigurationDialog.ShowAsync(RootGrid.XamlRoot, _manager, () => update = true)) && update)
+            OpenSteamUpdate_Click(sender, e);
+    }
 
     private async void Diagnostics_Click(object sender, RoutedEventArgs e) =>
         await _menu.RunAsync(() => SteamServerDialogs.DiagnosticsAsync(RootGrid.XamlRoot, _manager, _serverRoot));
 
     private async void BackupSpace_Click(object sender, RoutedEventArgs e) =>
-        await _menu.RunAsync(() => SteamServerDialogs.BackupSpaceAsync(RootGrid.XamlRoot, _manager.Backups, BackupWarning));
+        await _menu.RunAsync(() => SteamServerDialogs.BackupSpaceAsync(RootGrid.XamlRoot, _manager, BackupWarning, _ => ViewModel.ReloadAsync()));
 
     public Visibility Running(bool running) => running ? Visibility.Visible : Visibility.Collapsed;
     public Visibility Stopped(bool running) => Running(!running);
@@ -212,6 +218,9 @@ public sealed partial class MainWindow : Window
         });
         if (id.HasValue && !ViewModel.IsServerRunning) await ViewModel.StartWorldAsync(id);
     }
+
+    private void Roster_SizeChanged(object sender, SizeChangedEventArgs e) =>
+        WindowPlacement.FitColumn((Grid)sender, 6, 1, 60);
 
     private void Actions_SizeChanged(object sender, SizeChangedEventArgs args)
     {

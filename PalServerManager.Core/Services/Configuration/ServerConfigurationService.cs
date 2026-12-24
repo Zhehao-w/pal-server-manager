@@ -10,6 +10,8 @@ public sealed record ServerConfigurationCheck(
     string SettingsPath, IReadOnlyList<string> Issues, int? RestPort,
     string ConnectionStatus = "仅检查了本地文件，尚未验证服务器实际启动或 REST 连接。")
 {
+    public bool InvalidArguments { get; internal init; }
+    public bool UpdatePending { get; internal init; }
     public bool ConnectionFailed { get; internal init; }
     public bool Passed => Issues.Count == 0 && !ConnectionFailed;
     public bool Running { get; init; }
@@ -24,11 +26,14 @@ public static class ServerConfigurationService
     {
         ct.ThrowIfCancellationRequested();
         var issues = new List<string>();
-        if (SteamCmdProvider.IsUpdatePending(paths.ServerRoot))
-            issues.Add("SteamCMD 更新未完成，请先通过「服务器更新」重试。");
+        var invalidArguments = false;
+        var pending = SteamCmdProvider.IsUpdatePending(paths.ServerRoot);
+        if (pending)
+            issues.Add("SteamCMD 更新未完成，请先通过「服务器安装与更新」重试。");
         try { _ = SteamServerOptions.Read(paths); }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or InvalidOperationException)
         {
+            invalidArguments = true;
             issues.Add("启动参数文件不可读或参数无效，请检查「管理设置 → 启动参数」及文件权限。");
         }
         if (!File.Exists(paths.ServerExe))
@@ -68,7 +73,7 @@ public static class ServerConfigurationService
         catch (InvalidOperationException)
         { issues.Add("请检查 PalGameWorldSettings 下的 OptionSettings，确保配置及各键没有重复，括号、逗号和引号完整。"); }
 
-        return new(paths.SettingsPath, issues.AsReadOnly(), port) { Revision = revision, HasPassword = hasPassword, Running = running == true };
+        return new(paths.SettingsPath, issues.AsReadOnly(), port) { InvalidArguments = invalidArguments, UpdatePending = pending, Revision = revision, HasPassword = hasPassword, Running = running == true };
     }
 
     public static async Task<ServerConfigurationCheck> InspectSetupAsync(ServerPaths paths, CancellationToken ct = default)

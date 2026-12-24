@@ -5,7 +5,7 @@ using Microsoft.UI.Xaml.Controls;
 
 namespace HaoHaoTianTian.PalHR.Windows;
 
-internal sealed class SteamUpdateNotice(InfoBar banner, Button button, string serverRoot) : IDisposable
+internal sealed class SteamUpdateNotice(InfoBar banner, Button button, Button summary, string serverRoot) : IDisposable
 {
     private readonly SteamCmdProvider _provider = new();
     private readonly CancellationTokenSource _lifetime = new();
@@ -27,6 +27,8 @@ internal sealed class SteamUpdateNotice(InfoBar banner, Button button, string se
     {
         if (_checking || _disposed) return;
         _checking = true;
+        summary.Content = "正在检查更新…";
+        summary.IsEnabled = false;
         try
         {
             if (SteamCmdProvider.IsUpdatePending(serverRoot))
@@ -34,9 +36,14 @@ internal sealed class SteamUpdateNotice(InfoBar banner, Button button, string se
                 Present("上次更新未完成", "完成修复后才能开服。", "重试更新");
                 return;
             }
-            if (!SteamCmdProvider.HasBinding(serverRoot)) { Present(null); return; }
+            if (!SteamCmdProvider.HasBinding(serverRoot))
+            {
+                Present(null);
+                summary.Content = SteamDesktopProvenance.IsSteamLibraryInstall(serverRoot) ? "由 Steam 管理" : "未绑定 SteamCMD";
+                return;
+            }
             var cmd = _provider.GetSteamCmdRoot(serverRoot);
-            if (cmd is null) { Present(null); return; }
+            if (cmd is null) { Present("请重新定位 SteamCMD"); return; }
             if (!_provider.IsApproved(serverRoot, cmd) || !File.Exists(Path.Combine(cmd, "steamcmd.exe")))
             {
                 Present("SteamCMD 需要重新确认", "请在服务器设置中重新定位工具。", "进入设置");
@@ -44,19 +51,21 @@ internal sealed class SteamUpdateNotice(InfoBar banner, Button button, string se
             }
             var status = await _provider.CheckForUpdateAsync(cmd, serverRoot, _lifetime.Token);
             if (_disposed) return;
+            summary.Content = status.UpdateAvailable == false ? $"已是最新 · {DateTime.Now:HH:mm}" : "检查失败 · 重试";
             Present(status.UpdateAvailable == true ? "有可用的服务器更新" : null,
                 $"Build {status.InstalledBuildId} → {status.AvailableBuildId} · 确认后才会停服。");
         }
         catch (OperationCanceledException) when (_disposed) { }
         catch (Exception)
         {
-            if (!_disposed) Present(SteamCmdProvider.IsUpdatePending(serverRoot) ? "更新未完成 · 重试" : null);
+            if (!_disposed) { Present(null); summary.Content = "检查失败 · 重试"; }
         }
-        finally { _checking = false; }
+        finally { _checking = false; if (!_disposed) summary.IsEnabled = true; }
     }
 
     private void Present(string? text, string message = "", string action = "查看更新")
     {
+        if (text != null) summary.Content = text;
         banner.Title = text ?? "";
         banner.Message = message;
         button.Content = action;

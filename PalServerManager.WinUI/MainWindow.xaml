@@ -67,26 +67,31 @@
                       Style="{StaticResource CompactPalButtonStyle}" />
             </InfoBar.ActionButton>
           </InfoBar>
-          <Border Style="{StaticResource GroupedSurfaceStyle}" Padding="20,16">
-            <Grid ColumnSpacing="20">
-              <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="1.6*" /><ColumnDefinition Width="*" />
-                <ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" />
-              </Grid.ColumnDefinitions>
-              <StackPanel Spacing="4">
-                <TextBlock Text="{x:Bind ViewModel.ServerState, Mode=OneWay}" FontSize="20" FontWeight="SemiBold" />
-                <TextBlock Text="{x:Bind ViewModel.ServerIdentity, Mode=OneWay}" TextTrimming="CharacterEllipsis"
-                           ToolTipService.ToolTip="{x:Bind ViewModel.ServerIdentity, Mode=OneWay}" Style="{StaticResource MetricLabelStyle}" />
-              </StackPanel>
-              <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="4">
-                <TextBlock Text="当前世界" Style="{StaticResource MetricLabelStyle}" />
-                <TextBlock Text="{x:Bind ViewModel.ActiveSave, Mode=OneWay}" TextTrimming="CharacterEllipsis" Style="{StaticResource MetricValueStyle}" />
-              </StackPanel>
-              <StackPanel Grid.Column="2" VerticalAlignment="Center" Spacing="4" MinWidth="72">
-                <TextBlock Text="在线玩家" Style="{StaticResource MetricLabelStyle}" />
-                <TextBlock Text="{x:Bind ViewModel.PlayerCount, Mode=OneWay}" Style="{StaticResource MetricValueStyle}" />
-              </StackPanel>
-              <Button Grid.Column="3" Content="服务器详情" VerticalAlignment="Center">
+          <InfoBar IsOpen="{x:Bind ViewModel.ShutdownPending, Mode=OneWay}" IsClosable="False" Severity="Warning"
+                   Message="{x:Bind ViewModel.ShutdownMessage, Mode=OneWay}">
+            <InfoBar.ActionButton>
+              <Button Content="取消关闭电脑" Command="{x:Bind ViewModel.AbortShutdownCommand}" />
+            </InfoBar.ActionButton>
+          </InfoBar>
+          <Border Style="{StaticResource GroupedSurfaceStyle}" Padding="16,12">
+            <Grid ColumnSpacing="12" RowSpacing="6">
+              <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+              <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+              <Border Background="{StaticResource PalInsetBrush}" Padding="10,4" CornerRadius="6" VerticalAlignment="Center">
+                <TextBlock Text="{x:Bind ViewModel.ServerState, Mode=OneWay}" FontSize="15" FontWeight="SemiBold"/>
+              </Border>
+              <TextBlock Grid.Column="1" Text="{x:Bind ViewModel.ActiveSave, Mode=OneWay}" FontSize="21" FontWeight="SemiBold"
+                         ToolTipService.ToolTip="{x:Bind ViewModel.ActiveSave, Mode=OneWay}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
+              <Button Grid.Column="2" x:Name="UpdateStatus" Content="检查更新" Click="RetryUpdate_Click"
+                      Style="{StaticResource CompactPalButtonStyle}" ToolTipService.ToolTip="重新检查 SteamCMD 更新"/>
+              <Grid Grid.Row="1" Grid.ColumnSpan="2" ColumnSpacing="12">
+                <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <TextBlock Text="{x:Bind ViewModel.ServerIdentity, Mode=OneWay}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
+                           ToolTipService.ToolTip="{x:Bind ViewModel.ServerIdentity, Mode=OneWay}" Style="{StaticResource MetricLabelStyle}"/>
+                <TextBlock Grid.Column="1" Text="{x:Bind ViewModel.Uptime, Mode=OneWay}" VerticalAlignment="Center" Style="{StaticResource MetricLabelStyle}" ToolTipService.ToolTip="运行时间"/>
+                <TextBlock Grid.Column="2" Text="{x:Bind ViewModel.PowerState, Mode=OneWay}" VerticalAlignment="Center" Style="{StaticResource MetricLabelStyle}"/>
+              </Grid>
+              <Button Grid.Column="2" Grid.Row="1" Content="服务器详情" HorizontalAlignment="Right" Style="{StaticResource CompactPalButtonStyle}">
                 <Button.Flyout>
                   <Flyout>
                     <StackPanel Spacing="10">
@@ -95,9 +100,8 @@
                       <Button Content="复制 UID" Click="CopyUid_Click" />
                       <TextBlock Text="帧时间" Style="{StaticResource MetricLabelStyle}" />
                       <TextBlock Text="{x:Bind ViewModel.FrameTime, Mode=OneWay}" />
-                      <TextBlock Text="磁盘可用" Style="{StaticResource MetricLabelStyle}" />
-                      <TextBlock Text="{x:Bind ViewModel.FreeDisk, Mode=OneWay}" />
-                      <TextBlock Text="{x:Bind ViewModel.PowerState, Mode=OneWay}" />
+                      <TextBlock Text="REST API" Style="{StaticResource MetricLabelStyle}" />
+                      <TextBlock Text="{x:Bind ViewModel.RestState, Mode=OneWay}" />
                     </StackPanel>
                   </Flyout>
                 </Button.Flyout>
@@ -111,24 +115,24 @@
             <ColumnDefinition /><ColumnDefinition /><ColumnDefinition /><ColumnDefinition /><ColumnDefinition />
           </Grid.ColumnDefinitions>
           <StackPanel Grid.Column="0" Spacing="2">
+            <TextBlock Text="在线玩家" Style="{StaticResource MetricLabelStyle}" />
+            <TextBlock Text="{x:Bind ViewModel.PlayerCount, Mode=OneWay}" Style="{StaticResource MetricValueStyle}" TextTrimming="CharacterEllipsis" />
+          </StackPanel>
+          <StackPanel Grid.Column="1" Spacing="2">
             <TextBlock Text="服务器 FPS" Style="{StaticResource MetricLabelStyle}" />
             <TextBlock Text="{x:Bind ViewModel.Fps, Mode=OneWay}" Style="{StaticResource MetricValueStyle}" TextTrimming="CharacterEllipsis" />
           </StackPanel>
-          <StackPanel Grid.Column="1" Spacing="2">
+          <StackPanel Grid.Column="2" Spacing="2">
             <TextBlock Text="CPU 占用" Style="{StaticResource MetricLabelStyle}" />
             <TextBlock Text="{x:Bind ViewModel.Cpu, Mode=OneWay}" Style="{StaticResource MetricValueStyle}" TextTrimming="CharacterEllipsis" />
           </StackPanel>
-          <StackPanel Grid.Column="2" Spacing="2">
+          <StackPanel Grid.Column="3" Spacing="2">
             <TextBlock Text="内存占用" Style="{StaticResource MetricLabelStyle}" />
             <TextBlock Text="{x:Bind ViewModel.Memory, Mode=OneWay}" Style="{StaticResource MetricValueStyle}" TextTrimming="CharacterEllipsis" />
           </StackPanel>
-          <StackPanel Grid.Column="3" Spacing="2">
-            <TextBlock Text="运行时间" Style="{StaticResource MetricLabelStyle}" />
-            <TextBlock Text="{x:Bind ViewModel.Uptime, Mode=OneWay}" Style="{StaticResource MetricValueStyle}" TextTrimming="CharacterEllipsis" />
-          </StackPanel>
           <StackPanel Grid.Column="4" Spacing="2">
-            <TextBlock Text="REST API" Style="{StaticResource MetricLabelStyle}" />
-            <TextBlock Text="{x:Bind ViewModel.RestState, Mode=OneWay}" Style="{StaticResource MetricValueStyle}" TextTrimming="CharacterEllipsis" />
+            <TextBlock Text="磁盘可用" Style="{StaticResource MetricLabelStyle}" />
+            <TextBlock Text="{x:Bind ViewModel.FreeDisk, Mode=OneWay}" Style="{StaticResource MetricValueStyle}" TextTrimming="CharacterEllipsis" />
           </StackPanel>
         </Grid>
 
@@ -140,9 +144,9 @@
                 <TextBlock Text="玩家列表" FontSize="14" FontWeight="SemiBold" VerticalAlignment="Center" />
                 <TextBlock Text="{x:Bind ViewModel.PlayerRosterSummary, Mode=OneWay}" Foreground="{StaticResource PalMutedTextBrush}" FontSize="12" VerticalAlignment="Center" />
               </StackPanel>
-              <TextBlock Text="每 10 秒刷新" Foreground="{StaticResource PalMutedTextBrush}" FontSize="12" HorizontalAlignment="Right" VerticalAlignment="Center" />
+              <TextBlock Text="{x:Bind ViewModel.SaveTime, Mode=OneWay}" ToolTipService.ToolTip="本次管理会话中最近一次成功调用保存的时间" Foreground="{StaticResource PalMutedTextBrush}" FontSize="12" HorizontalAlignment="Right" VerticalAlignment="Center" />
             </Grid>
-            <Grid Grid.Row="1" Background="{StaticResource PalTableHeaderBrush}" Padding="14,0,28,0" ColumnSpacing="8">
+            <Grid Grid.Row="1" Background="{StaticResource PalTableHeaderBrush}" Padding="14,0,28,0" ColumnSpacing="8" SizeChanged="Roster_SizeChanged">
               <Grid.ColumnDefinitions><ColumnDefinition Width="58" /><ColumnDefinition Width="1.1*" MinWidth="72" /><ColumnDefinition Width="48" /><ColumnDefinition Width="68" /><ColumnDefinition Width="76" /><ColumnDefinition Width="1.1*" MinWidth="64" /><ColumnDefinition Width="*" MinWidth="60" /></Grid.ColumnDefinitions>
               <TextBlock Text="状态" Style="{StaticResource TableHeaderTextStyle}" />
               <TextBlock Grid.Column="1" Text="玩家" Style="{StaticResource TableHeaderTextStyle}" />
@@ -152,10 +156,10 @@
               <TextBlock Grid.Column="5" Text="上次在线" Style="{StaticResource TableHeaderTextStyle}" />
               <TextBlock Grid.Column="6" Text="平台账号" Style="{StaticResource TableHeaderTextStyle}" />
             </Grid>
-            <ListView Grid.Row="2" ItemsSource="{x:Bind ViewModel.Players}" SelectionMode="None" IsItemClickEnabled="False" ItemContainerStyle="{StaticResource ReadOnlyRosterItemStyle}" ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
+            <ListView MinHeight="92" Grid.Row="2" ItemsSource="{x:Bind ViewModel.Players}" SelectionMode="None" IsItemClickEnabled="False" ItemContainerStyle="{StaticResource ReadOnlyRosterItemStyle}" ScrollViewer.VerticalScrollBarVisibility="Auto" ScrollViewer.HorizontalScrollBarVisibility="Disabled">
               <ListView.ItemTemplate>
                 <DataTemplate x:DataType="models:PlayerInfo">
-                  <Grid Height="44" Padding="14,0,28,0" ColumnSpacing="8" ToolTipService.ToolTip="{x:Bind PlayerId}">
+                  <Grid Height="44" Padding="14,0,28,0" ColumnSpacing="8" SizeChanged="Roster_SizeChanged" ToolTipService.ToolTip="{x:Bind PlayerId}">
                     <Grid.ColumnDefinitions><ColumnDefinition Width="58" /><ColumnDefinition Width="1.1*" MinWidth="72" /><ColumnDefinition Width="48" /><ColumnDefinition Width="68" /><ColumnDefinition Width="76" /><ColumnDefinition Width="1.1*" MinWidth="64" /><ColumnDefinition Width="*" MinWidth="60" /></Grid.ColumnDefinitions>
                     <TextBlock Text="{x:Bind Status}" Style="{StaticResource TableCellTextStyle}" FontSize="12" FontWeight="SemiBold" />
                     <TextBlock Grid.Column="1" Text="{x:Bind Name}" ToolTipService.ToolTip="{x:Bind Name}" Style="{StaticResource TableCellTextStyle}" TextTrimming="CharacterEllipsis" />
@@ -180,7 +184,7 @@
                   Visibility="{x:Bind Stopped(ViewModel.IsServerRunning), Mode=OneWay}" IsEnabled="{x:Bind ViewModel.Available, Mode=OneWay}" />
           <Button Grid.Column="3" Content="切换世界…" Click="ChooseWorld_Click" HorizontalAlignment="Stretch"
                   Visibility="{x:Bind Stopped(ViewModel.IsServerRunning), Mode=OneWay}" IsEnabled="{x:Bind ViewModel.Available, Mode=OneWay}" />
-          <Button Grid.Column="4" Content="服务器更新" Click="OpenSteamUpdate_Click" HorizontalAlignment="Stretch"
+          <Button Grid.Column="4" Content="安装与更新" Click="OpenSteamUpdate_Click" HorizontalAlignment="Stretch"
                   Visibility="{x:Bind Stopped(ViewModel.IsServerRunning), Mode=OneWay}" IsEnabled="{x:Bind ViewModel.Available, Mode=OneWay}" />
           <Button Grid.Column="5" Content="服务器诊断" Click="Diagnostics_Click" HorizontalAlignment="Stretch"
                   Visibility="{x:Bind Stopped(ViewModel.IsServerRunning), Mode=OneWay}" IsEnabled="{x:Bind ViewModel.Available, Mode=OneWay}" />
@@ -202,11 +206,12 @@
           <Grid ColumnSpacing="12">
             <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
             <FontIcon Glyph="&#xE823;" FontSize="16" />
-            <TextBlock Grid.Column="1" Text="{x:Bind ViewModel.AutomationSummary, Mode=OneWay}" VerticalAlignment="Center" />
+            <TextBlock Grid.Column="1" TextWrapping="Wrap" Text="{x:Bind ViewModel.AutomationSummary, Mode=OneWay}" VerticalAlignment="Center" />
             <Button Grid.Column="2" Content="自动关服与预约" IsEnabled="{x:Bind ViewModel.Available, Mode=OneWay}">
               <Button.Flyout>
                 <Flyout Placement="Top">
-                  <StackPanel Spacing="12" Width="408">
+                  <ScrollViewer MaxHeight="410" VerticalScrollBarVisibility="Auto">
+                  <StackPanel Spacing="10" MaxWidth="420">
                     <ToggleSwitch IsOn="{x:Bind ViewModel.IdleShutdownEnabled, Mode=TwoWay}" OnContent="空服自动关服" OffContent="空服自动关服" />
                     <Grid ColumnSpacing="10">
                       <Grid.ColumnDefinitions><ColumnDefinition Width="128"/><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
@@ -228,8 +233,9 @@
                       <NumberBox Grid.Column="5" Value="{x:Bind ViewModel.ScheduleMinute, Mode=TwoWay}" Minimum="0" Maximum="59" SmallChange="1" SpinButtonPlacementMode="Hidden" Padding="8,5,4,3" VerticalAlignment="Stretch" VerticalContentAlignment="Center" />
                     </Grid>
                     <Grid ColumnSpacing="8"><Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions><ToggleSwitch IsOn="{x:Bind ViewModel.SchedulePowerOff, Mode=TwoWay}" OnContent="预约关服后关闭电脑" OffContent="预约关服后关闭电脑" VerticalAlignment="Center" /><Button Grid.Column="1" Content="设置预约" Command="{x:Bind ViewModel.SetScheduleCommand}" IsEnabled="{x:Bind ViewModel.CanOperate, Mode=OneWay}" Style="{StaticResource PrimaryPalButtonStyle}" VerticalAlignment="Stretch" /><Button Grid.Column="2" Content="取消" Command="{x:Bind ViewModel.CancelScheduleCommand}" IsEnabled="{x:Bind ViewModel.HasSchedule, Mode=OneWay}" Style="{StaticResource CompactPalButtonStyle}" VerticalAlignment="Stretch" /></Grid>
-                    <TextBlock Text="预约期间暂停空服计时。关闭管理器将取消预约。" Style="{StaticResource MetricLabelStyle}" />
+                    <TextBlock TextWrapping="Wrap" Text="预约期间暂停空服计时。退出管理器将取消预约。关机选项以执行时为准，Windows 倒计时 30 秒后可能强制关闭未保存的应用。" Style="{StaticResource MetricLabelStyle}" />
                   </StackPanel>
+                  </ScrollViewer>
                 </Flyout>
               </Button.Flyout>
             </Button>

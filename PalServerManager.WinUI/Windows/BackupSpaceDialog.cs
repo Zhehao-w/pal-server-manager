@@ -32,8 +32,10 @@ internal static partial class SteamServerDialogs
         warning.IsOpen = message != null;
     }
 
-    internal static async Task BackupSpaceAsync(XamlRoot root, BackupService service, InfoBar warning)
+    internal static async Task BackupSpaceAsync(XamlRoot root, ServerManagerService manager, InfoBar warning, Func<int, Task> restored)
     {
+        var service = manager.Backups;
+        await service.StartMaintenanceAsync();
         var feedback = "";
         while (true)
         {
@@ -41,7 +43,20 @@ internal static partial class SteamServerDialogs
             var policy = await service.GetRetentionAsync();
             var total = await service.StorageBytesAsync();
             var body = Body();
-            body.Children.Add(Card($"管理器备份 · {total / 1048576d:N1} MB", service.BackupRoot + "\n" + Disk("备份盘", service.BackupRoot)));
+            var managed = items.Where(x => x.Entry.Kind != BackupKind.Native).ToList();
+            double Usage(BackupKind type) => items.Where(x => x.Entry.Kind == type && x.ArchivedUid == null).Sum(x => x.Entry.SizeMb);
+            var archived = managed.Where(x => x.ArchivedUid != null || x.Entry.Kind == BackupKind.DeletedWorld).Sum(x => x.Entry.SizeMb);
+            var other = Math.Max(0, total / 1048576d - managed.Sum(x => x.Entry.SizeMb));
+            body.Children.Add(Card($"管理器备份 {Space(total / 1048576d)}",
+                $"更新前 {Space(Usage(BackupKind.PreUpdate))}    回档前 {Space(Usage(BackupKind.Protection))}\n" +
+                $"删除及未登记 {Space(archived)}    其他及未识别 {Space(other)}\n" +
+                $"游戏自动备份另计 {Space(Usage(BackupKind.Native))}（只读） · " + Disk("备份盘", service.BackupRoot)));
+            var usage = new ProgressBar { Maximum = Math.Max(1, total / 1048576d), HorizontalAlignment = HorizontalAlignment.Stretch };
+            var releasable = Line("");
+            body.Children.Add(releasable);
+            body.Children.Add(usage);
+            var restore = Button("恢复已删除世界…");
+            bool recovering = false;
             if (feedback.Length > 0) body.Children.Add(Line(feedback));
             var dialog = Dialog(root, "备份空间", body, "删除所选…");
             dialog.SecondaryButtonText = "立即清理…";
@@ -51,7 +66,7 @@ internal static partial class SteamServerDialogs
             var kind = new ComboBox { HorizontalAlignment = HorizontalAlignment.Stretch };
             world.Items.Add("全部世界");
             kind.Items.Add("全部类型");
-            foreach (var (id, tag) in worlds) world.Items.Add($"{id} · {tag}");
+            foreach (var (id, tag) in worlds) world.Items.Add($"{id} · {tag} · {Space(items.Where(x => x.SlotId == id && x.Tag == tag).Sum(x => x.Entry.SizeMb))}");
             foreach (var entry in kinds) kind.Items.Add(entry.KindLabel);
             world.SelectedIndex = kind.SelectedIndex = 0;
             var filters = new Grid { ColumnSpacing = 8 };
@@ -61,6 +76,8 @@ internal static partial class SteamServerDialogs
             filters.Children.Add(world);
             filters.Children.Add(kind);
             body.Children.Add(filters);
+            var sort = new CheckBox { Content = "按大小降序排列" };
+            body.Children.Add(sort);
             var list = new ListView { MaxHeight = Math.Clamp(root.Size.Height * .32, 112, 340), SelectionMode = ListViewSelectionMode.Multiple };
             body.Children.Add(list);
             var summary = Line("");
@@ -71,6 +88,8 @@ internal static partial class SteamServerDialogs
             actions.Children.Add(open);
             actions.Children.Add(select);
             body.Children.Add(actions);
+            body.Children.Add(restore);
+            restore.Click += (_, _) => { recovering = true; dialog.Hide(); };
             var estimate = Line("");
             body.Children.Add(estimate);
             List<StoredBackup> planned = [];
@@ -79,6 +98,7 @@ internal static partial class SteamServerDialogs
             {
                 var selected = Selected();
                 dialog.IsPrimaryButtonEnabled = selected.Count > 0 && selected.All(x => x.CanRemove);
+                restore.Visibility = selected.Count == 1 && selected[0].CanRestore ? Visibility.Visible : Visibility.Collapsed;
                 open.Content = selected.Count == 1 ? "打开所选目录" : "打开管理器备份目录";
                 open.IsEnabled = selected.Count == 1 || Directory.Exists(service.BackupRoot);
                 summary.Text = selected.Count == 0 ? $"共 {list.Items.Count} 份 · 游戏备份及已登记世界每类最新快照受保护" :
@@ -86,16 +106,22 @@ internal static partial class SteamServerDialogs
             }
             void Refresh()
             {
+                usage.Value = policy.Plan(managed, DateTimeOffset.Now).Sum(x => x.Entry.SizeMb);
+                releasable.Text = $"自动清理已{(policy.Enabled ? "开启" : "关闭")} · 全部世界按规则可释放 {Space(usage.Value)}";
                 list.Items.Clear();
                 var visible = items.Where(x => (world.SelectedIndex <= 0 || worlds[world.SelectedIndex - 1] == (x.SlotId, x.Tag))
                     && (kind.SelectedIndex <= 0 || kinds[kind.SelectedIndex - 1].Kind == x.Entry.Kind)).ToList();
-                foreach (var item in visible.OrderByDescending(x => x.Entry.CapturedAt))
-                    list.Items.Add(new ListViewItem { Tag = item, Content = Line($"{item.Tag} · {item.Entry.DisplayText}" + (item.CanRemove ? "" : " · 受保护")) });
+                var ordered = sort.IsChecked == true ? visible.OrderByDescending(x => x.Entry.SizeMb) : visible.OrderByDescending(x => x.Entry.CapturedAt);
+                foreach (var item in ordered)
+                    list.Items.Add(new ListViewItem { Tag = item, Content = Line($"{item.Tag} · {item.Entry.DisplayText}" + (item.CanRemove ? "" : item.Entry.Kind == BackupKind.Native ? " · 游戏管理，只读" :
+                        !item.Entry.HasManagerManifest || item.ArchivedUid != null ? " · 无法验证，不可删除" : " · 已锁定，保留最新快照")) });
                 planned = policy.Plan(visible, DateTimeOffset.Now);
                 dialog.IsSecondaryButtonEnabled = select.IsEnabled = planned.Count > 0;
                 estimate.Text = $"当前列表 {Size(visible)}\n按已保存规则可清理 {Size(planned)}，不含未登记世界的历史快照及删除恢复副本。";
                 Update();
             }
+            sort.Checked += (_, _) => Refresh();
+            sort.Unchecked += (_, _) => Refresh();
             world.SelectionChanged += (_, _) => Refresh();
             kind.SelectionChanged += (_, _) => Refresh();
             list.SelectionChanged += (_, _) => Update();
@@ -123,6 +149,22 @@ internal static partial class SteamServerDialogs
             }));
             Refresh();
             var result = await dialog.ShowAsync();
+            if (recovering)
+            {
+                var item = Selected().Single();
+                if (!await ManagerDialogs.ConfirmAsync(root, "恢复已删除世界",
+                    $"{item.Tag}\n{item.Entry.DisplayText}\n停服后恢复为非当前世界，保留原编号、独立设置和恢复副本。不会更换当前世界或覆盖全局配置。")) continue;
+                WorldImportResult? imported = null;
+                if (await ManagerDialogs.ShowProgressAsync(root, "验证并恢复世界", async (_, ct) =>
+                {
+                    imported = await Task.Run(() => service.RestoreDeletedAsync(item, manager.Importer, ct), ct);
+                }))
+                {
+                    await restored(imported!.Slot.Id);
+                    feedback = $"已恢复 {imported.Slot.Tag}，可在选档时启动。{imported.CleanupWarning}";
+                }
+                continue;
+            }
             if (result == ContentDialogResult.None) return;
             var batch = result == ContentDialogResult.Primary ? Selected() : planned;
             if (batch.Count == 0) continue;
@@ -140,6 +182,8 @@ internal static partial class SteamServerDialogs
             catch (Exception ex) { feedback = $"清理中止，列表已刷新。{ex.Message}"; }
         }
     }
+
+    private static string Space(double mb) => mb >= 1024 ? $"{mb / 1024:N2} GB" : $"{mb:N1} MB";
 
     private static string Size(List<StoredBackup> items) => $"{items.Count} 份 · {items.Sum(x => x.Entry.SizeMb):N2} MB";
 

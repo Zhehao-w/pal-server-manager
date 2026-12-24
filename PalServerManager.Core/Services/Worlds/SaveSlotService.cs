@@ -32,6 +32,15 @@ public sealed partial class SaveSlotService(PalContext context, ServerProcessSer
             cancellationToken: cancellationToken, beforeCommit: beforeCommit);
     }
 
+    public async Task<long> WorldBytesAsync(int id, string expectedUid, CancellationToken ct = default)
+    {
+        var registry = await LoadAsync(ct);
+        var slot = GetSlot(registry, id);
+        if (slot.WorldGuid != expectedUid) throw new InvalidOperationException("存档已变更，请刷新。");
+        var folder = PathSafety.RequireInside(context.ServerPaths.SaveRoot, Path.Combine(GetSlotPath(registry, id), slot.WorldGuid));
+        return await Task.Run(() => FileTreeService.DirectoryBytes(folder, ct), ct);
+    }
+
     public async Task<IReadOnlyList<SaveSlotDisplay>> GetDisplaysAsync(SaveSlotRegistry registry, CancellationToken cancellationToken = default)
     {
         var history = await new PalServerBuildService(context, files).LoadAsync(cancellationToken);

@@ -72,7 +72,7 @@ public sealed class ServerRegistryService(AppPaths app, SafeFileService files)
         finally { _gate.Release(); }
     }
 
-    public async Task<RegisteredServer> RelocateAsync(string id, string serverExe, CancellationToken cancellationToken = default)
+    public async Task<RegisteredServer> RelocateAsync(string id, string serverExe, CancellationToken cancellationToken = default, RegisteredServer? expected = null)
     {
         var root = ValidateSelectedExe(serverExe);
         RequireSeparateGameRoot(root);
@@ -85,6 +85,8 @@ public sealed class ServerRegistryService(AppPaths app, SafeFileService files)
             if (document.Servers.Any(server => server.Id != id && PathSafety.PathsEqual(server.ServerRoot, root)))
                 throw new InvalidOperationException("That PalServer path belongs to a different registration.");
             var original = document.Servers[index];
+            if (expected is not null && original != expected)
+                throw new InvalidOperationException("源服务器登记已变化，请重新选择。");
             var relocated = original with { ServerRoot = root };
             await new ServerStateService(app, files).ValidateRelocationAsync(original, relocated, cancellationToken);
             document.Servers[index] = relocated;

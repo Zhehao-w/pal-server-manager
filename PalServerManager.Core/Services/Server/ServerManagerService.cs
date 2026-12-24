@@ -8,6 +8,19 @@ public sealed class ServerManagerService(
     WorldIdentityAuditService identity, WorldOptionService worldOptions, PalServerBuildService builds,
     OperationJournalService journal, SafeFileService safeFiles, IPowerService power, LoggingService log)
 {
+    public DateTimeOffset? LastSave { get; private set; }
+    public int ShutdownSeconds => power.SecondsRemaining;
+    public Task CancelShutdownAsync() => power.CancelShutdownAsync();
+
+    private async Task SaveWorldAsync(CancellationToken token)
+    {
+        await rest.SaveAsync(token);
+        LastSave = DateTimeOffset.Now;
+    }
+
+    public WorldImportService Importer { get; } = new(context, processes, slots, worldSettings, identity,
+        new WorldDiscoveryService(context.ServerPaths, context.StatePaths), worldOptions, journal, log);
+    public string ServerRoot => context.ServerPaths.ServerRoot;
     public BackupService Backups => backups;
     public bool SleepProtected => keepAwake.IsProtectionActive;
     private readonly ServerOperations _operations = ServerOperations.For(context);
@@ -58,14 +71,14 @@ public sealed class ServerManagerService(
         }, ct);
 
     public Task SaveAsync(CancellationToken ct = default) => RunExclusiveAsync("保存世界", async token =>
-    { await RequireManagedServerAsync(token); await rest.SaveAsync(token); await log.WriteAsync("World save completed.", token); }, ct);
+    { await RequireManagedServerAsync(token); await SaveWorldAsync(token); await log.WriteAsync("World save completed.", token); }, ct);
 
     public Task SaveAndStopAsync(bool powerOff, CancellationToken ct = default) => RunExclusiveAsync("保存并关服", async token =>
     {
         var stopped = await SaveAndStopCoreAsync(token);
         if (!powerOff) return;
         if (!stopped) throw new InvalidOperationException("服务器没有运行，已取消关闭电脑。");
-        power.ScheduleShutdown();
+        await power.ScheduleShutdownAsync();
     }, ct);
 
     public Task ForceStopAsync(CancellationToken ct = default) => RunExclusiveAsync("不保存强制关服", async token =>
@@ -174,7 +187,7 @@ public sealed class ServerManagerService(
     {
         if (!processes.GetSnapshot().IsRunning) return false;
         var uid = await RequireManagedServerAsync(ct);
-        await rest.SaveAsync(ct);
+        await SaveWorldAsync(ct);
         await rest.RequireWorldAsync(uid, ct);
         await rest.ShutdownAsync(10, message, ct);
         await processes.WaitForExitAsync(TimeSpan.FromMinutes(3), ct);

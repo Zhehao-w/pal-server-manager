@@ -84,7 +84,16 @@ internal static partial class RegressionCases
         Directory.CreateDirectory(snapshots);
         await File.WriteAllTextAsync(Path.Combine(snapshots, "retained"), "snapshot");
         var sourceBefore = SnapshotFiles(oldRoot);
-        var relocated = await new SteamSavedMigrationService(app).MigrateRegisteredAsync(registry, original, newRoot);
+        var migration = new SteamSavedMigrationService(app);
+        await migration.CopySavedAsync(original, newRoot);
+        True(SteamSavedMigrationService.HasCopy(original, newRoot), "published copy not detected");
+        var extra = Path.Combine(new ServerPaths(newRoot).SavedRoot, "unexpected.sav");
+        await File.WriteAllTextAsync(extra, "retain");
+        await ThrowsAsync<InvalidOperationException>(() => migration.MigrateRegisteredAsync(registry, original, newRoot, resume: true));
+        Equal(original, (await registry.LoadAsync()).Servers.Single());
+        Equal("retain", await File.ReadAllTextAsync(extra));
+        File.Delete(extra);
+        var relocated = await migration.MigrateRegisteredAsync(registry, original, newRoot, resume: true);
         Equal(original.Id, relocated.Id);
         Equal(relocated, (await registry.LoadAsync()).Servers.Single());
         Equal(ServerStateKind.Ready, (await states.AssessAsync(relocated)).Kind);

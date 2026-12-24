@@ -40,12 +40,14 @@ internal static partial class SteamServerDialogs
                 (mods ? "检测到可能的外部模组，请核对兼容性。" : "请核对外部模组。") + "Saved 之外的文件不会复制。"));
             options = new TextBox { Header = "原 Steam 启动参数（可选，手动填写）", PlaceholderText = "-port=8211 -publiclobby" };
             body.Children.Add(options);
-            body.Children.Add(DataLocationDialog.Line("支持 -port、-publicport、-publicip、-publiclobby 和常用多线程参数。留空使用默认启动方式。"));
+            body.Children.Add(DataLocationDialog.Line("支持 -port、-publicport、-publicip、-publiclobby、-players、线程、日志及游戏数据 API 参数。留空使用默认启动方式。"));
         }
         var hint = DataLocationDialog.Line("");
         body.Children.Add(hint);
         var dialog = Dialog(xaml, recover is not null ? "恢复未完成的更新" : source is null ? "安装新服务器" : "迁移到 SteamCMD",
             body, recover is not null ? "重试下载" : source is null ? "确认安装" : "安装并迁移");
+        var offeredResume = false;
+        bool CanResume(string game) => source != null && SteamSavedMigrationService.HasCopy(source, game);
         void Check()
         {
             try
@@ -53,10 +55,17 @@ internal static partial class SteamServerDialogs
                 var tools = ExplicitRoot(cmd.Text.Trim());
                 var game = ExplicitRoot(target.Text.Trim());
                 ValidateDestination(tools, game, app, source);
-                SteamServerOptions.Parse(options?.Text ?? "");
+                var resume = offeredResume = CanResume(game);
+                if (options != null)
+                {
+                    options.IsEnabled = !resume;
+                    dialog.PrimaryButtonText = resume ? "验证并继续接管" : "安装并迁移";
+                }
+                if (!resume) SteamServerOptions.Parse(options?.Text ?? "");
                 var disk = new DriveInfo(Path.GetPathRoot(game)!);
                 var existing = File.Exists(Path.Combine(tools, "steamcmd.exe"));
                 hint.Text = $"{(existing ? "已找到 SteamCMD" : "将下载 SteamCMD")}   ·   {disk.Name} 可用 {disk.AvailableFreeSpace / 1073741824d:F1} GB";
+                if (resume) hint.Text = "检测到已复制的存档。将复核原服务器与目标内容，保留目标启动参数，不重复下载或覆盖。";
                 dialog.IsPrimaryButtonEnabled = true;
             }
             catch (Exception ex) { hint.Text = ex.Message; dialog.IsPrimaryButtonEnabled = false; }
@@ -78,14 +87,18 @@ internal static partial class SteamServerDialogs
             var tools = ExplicitRoot(cmd.Text.Trim());
             var game = ExplicitRoot(target.Text.Trim());
             var paths = new ServerPaths(game);
+            var resume = CanResume(game);
+            if (offeredResume != resume) { Check(); continue; }
+            if (resume && !await ManagerDialogs.ConfirmAsync(xaml, "验证并继续接管",
+                $"原服务器：{source!.ServerRoot}\n目标服务器：{game}\n请保持两端停服。仅在内容一致后继续。")) continue;
             var args = options?.Text ?? "";
             SteamCmdInstallation? installed = null;
             var ok = await ManagerDialogs.ShowProgressAsync(xaml, "正在准备服务器", async (progress, ct) =>
             {
                 installed = await Task.Run(() => new SteamInstallationService(app, registry)
-                    .InstallAsync(tools, game, args, source, registered, recover, progress, ct), ct);
-            }, "\n下载中断时可在相同目录重试。");
-            if (!ok) continue;
+                    .InstallAsync(tools, game, args, source, registered, recover, progress, ct, resume), ct);
+            }, resume ? "\n请核对两端存档与原登记，管理器不会覆盖现有副本。" : "\n下载中断时可在相同目录重试。");
+            if (!ok) { Check(); continue; }
             var finish = Body();
             var ready = await VerifyResultAsync(finish, paths, installed!, source is null && recover is null);
             if (source is not null)
@@ -158,28 +171,46 @@ internal static partial class SteamServerDialogs
     internal static async Task<bool> UpdateAsync(XamlRoot root, string serverRoot, ServerManagerService manager, Action refreshNotice)
     {
         var provider = new SteamCmdProvider();
-        if (SteamDesktopProvenance.IsSteamLibraryInstall(serverRoot) || !SteamCmdProvider.HasBinding(serverRoot))
+        var paths = new ServerPaths(serverRoot);
+        var desktop = SteamDesktopProvenance.IsSteamLibraryInstall(serverRoot);
+        var managed = !desktop && SteamCmdProvider.HasBinding(serverRoot);
+        string? cmd = null;
+        try { if (managed) cmd = provider.GetSteamCmdRoot(serverRoot); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException) { }
+        var bound = cmd != null && provider.IsApproved(serverRoot, cmd) && File.Exists(Path.Combine(cmd, "steamcmd.exe"));
+        var pendingDownload = SteamCmdProvider.IsUpdatePending(serverRoot);
+        var overview = Body();
+        var description = desktop ? "Steam 桌面版 · 通过 Steam 更新" : managed ? "SteamCMD" : "独立安装 · 未绑定 SteamCMD";
+        if (managed)
         {
-            if (await ManagerDialogs.ConfirmAsync(root, "进入服务器设置", "请通过 Steam 客户端更新，或停服后迁移到独立的 SteamCMD 目录。"))
-                await DataLocationDialog.OpenSetupAsync(root);
-            return false;
+            try { description += $" · Build {provider.InspectInstallation(serverRoot).BuildId}"; }
+            catch (Exception error) { overview.Children.Add(DataLocationDialog.Line(error.Message)); }
         }
-        string? cmd;
-        try { cmd = provider.GetSteamCmdRoot(serverRoot); }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
+        overview.Children.Add(Card(description, serverRoot));
+        if (managed) overview.Children.Add(Card(bound ? "SteamCMD 目录" : "请重新定位 SteamCMD", cmd ?? "工具路径不可用"));
+        if (pendingDownload) overview.Children.Add(DataLocationDialog.Line("上次更新未完成，请先修复再开服。"));
+        var open = Button("打开服务器目录");
+        open.Click += (_, _) =>
         {
-            cmd = null;
-        }
-        if (cmd is null || !provider.IsApproved(serverRoot, cmd) || !File.Exists(Path.Combine(cmd, "steamcmd.exe")))
+            try { Process.Start(new ProcessStartInfo(serverRoot) { UseShellExecute = true })?.Dispose(); }
+            catch { open.Content = "请复制上方路径手动打开"; }
+        };
+        overview.Children.Add(open);
+        overview.Children.Add(new Expander { Header = "网络与防火墙", Content = await FirewallAsync(paths),
+            HorizontalAlignment = HorizontalAlignment.Stretch });
+        var hub = Dialog(root, "服务器安装与更新", overview, !managed ? "迁移到 SteamCMD…" :
+            !bound ? "重新定位工具…" : pendingDownload ? "修复更新…" : "检查更新");
+        hub.SecondaryButtonText = "安装与重新定位…";
+        var choice = await hub.ShowAsync();
+        if (choice == ContentDialogResult.None) return false;
+        if (choice == ContentDialogResult.Secondary || !bound || cmd == null)
         {
-            if (await ManagerDialogs.ConfirmAsync(root, "重新定位 SteamCMD", "当前工具不可用或尚未确认。请进入服务器设置，选择「重新定位 SteamCMD…」。"))
-                await DataLocationDialog.OpenSetupAsync(root);
+            await DataLocationDialog.OpenSetupAsync(root);
             return false;
         }
         var attempted = false;
         try
         {
-            var paths = new ServerPaths(serverRoot);
             while (true)
             {
                 var pending = SteamCmdProvider.IsUpdatePending(serverRoot);
@@ -197,8 +228,6 @@ internal static partial class SteamServerDialogs
                 }, pending ? "请完成修复后再启动。" : $"当前 Build {status?.InstalledBuildId}   →   Steam {status?.AvailableBuildId ?? "未知"}"));
                 if (status?.UpdateAvailable != false)
                     body.Children.Add(DataLocationDialog.Line("更新会保存并正常停服，验证保护快照后下载。完成后由你选择是否启动。"));
-                body.Children.Add(new Expander { Header = "迁移后连不上？查看防火墙设置", Content = await FirewallAsync(paths),
-                    HorizontalAlignment = HorizontalAlignment.Stretch });
                 var dialog = Dialog(root, "服务器更新", body, pending ? "重试更新" : status?.UpdateAvailable == false ? "" : "确认更新");
                 dialog.SecondaryButtonText = "重新检查";
                 dialog.CloseButtonText = "稍后";
@@ -269,7 +298,7 @@ internal static partial class SteamServerDialogs
         try { listener = await SteamServerOptions.FindListenerAsync(paths); } catch { /* show the candidate only */ }
         var game = listener ?? (File.Exists(paths.ShippingCmdExe) ? paths.ShippingCmdExe : paths.ShippingExe);
         body.Children.Add(Card($"游戏端口 UDP {port} · {(listener is null ? "未确认监听，以下为候选程序" : "正在监听")}", game));
-        body.Children.Add(DataLocationDialog.Line("迁移或更换程序路径后，若朋友无法加入，请在入站规则中核对旧规则的程序路径。若显示候选程序，开服后可在「服务器更新」复查实际监听进程。"));
+        body.Children.Add(DataLocationDialog.Line("迁移或更换程序路径后，若朋友无法加入，请在入站规则中核对旧规则的程序路径。若显示候选程序，开服后可在「服务器安装与更新」复查实际监听进程。"));
         var copy = Button("复制程序路径");
         copy.Click += (_, _) => copy.Content = ManagerDialogs.CopyText(game) ? "已复制" : "请手动复制上方路径";
         var open = Button("打开高级防火墙");

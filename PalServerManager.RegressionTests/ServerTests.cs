@@ -74,6 +74,28 @@ internal static partial class RegressionCases
         return Task.CompletedTask;
     }
 
+    internal static async Task WindowsShutdownAsync()
+    {
+        var calls = new List<string>();
+        int code = 1190;
+        var power = new PowerService(args => { calls.Add(args); return Task.FromResult(code); });
+        await ThrowsAsync<InvalidOperationException>(power.ScheduleShutdownAsync);
+        Equal(0, power.SecondsRemaining);
+        await ThrowsAsync<InvalidOperationException>(power.CancelShutdownAsync);
+        Equal(1, calls.Count);
+        code = 0;
+        await power.ScheduleShutdownAsync();
+        True(power.SecondsRemaining is > 0 and <= 30 && calls.Last().StartsWith("/s /t 30 "), "missing Windows countdown");
+        code = 5;
+        await ThrowsAsync<InvalidOperationException>(power.CancelShutdownAsync);
+        True(power.SecondsRemaining > 0, "cancel failure cleared countdown");
+        code = 0;
+        await power.CancelShutdownAsync();
+        Equal("/a", calls.Last());
+        Equal(0, power.SecondsRemaining);
+        await ThrowsAsync<InvalidOperationException>(power.CancelShutdownAsync);
+    }
+
     internal static Task MonitorSamplesAsync()
     {
         var monitor = new ServerMonitor();
@@ -236,13 +258,13 @@ internal static partial class RegressionCases
         True(ready.Passed, "valid configuration did not pass");
         var options = Path.Combine(paths.ServerRoot, ".pal-manager-launch.txt");
         await File.WriteAllTextAsync(options, "-port=0");
-        True(!(await manager.CheckStartupConfigurationAsync()).Passed, "invalid launch arguments passed GUI check");
+        True(await manager.CheckStartupConfigurationAsync() is { Passed: false, InvalidArguments: true }, "missing launch repair action");
         True(!(await ServerConfigurationService.InspectSetupAsync(paths)).Passed, "setup ignored invalid arguments");
         await ThrowsAsync<InvalidOperationException>(() => ServerConfigurationService.RequireLaunchConfigurationAsync(paths, default));
         File.Delete(options);
         var pending = Path.Combine(paths.ServerRoot, ".pal-manager-steamcmd.pending");
         File.WriteAllText(pending, "pending");
-        True(!(await manager.CheckStartupConfigurationAsync()).Passed, "pending update passed GUI check");
+        True(await manager.CheckStartupConfigurationAsync() is { Passed: false, UpdatePending: true }, "missing update repair action");
         File.Delete(pending);
         Equal(8212, ready.RestPort!.Value);
         True(ready.ConnectionStatus.Contains("尚未验证", StringComparison.Ordinal), "static check implied a live connection");

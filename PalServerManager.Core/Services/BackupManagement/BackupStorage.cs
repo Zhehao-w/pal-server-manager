@@ -5,7 +5,11 @@ using static HaoHaoTianTian.PalHR.Services.FileTreeService;
 
 namespace HaoHaoTianTian.PalHR.Services;
 
-public sealed record StoredBackup(int SlotId, string Tag, BackupEntry Entry, bool CanRemove, string? ArchivedUid = null);
+public sealed record StoredBackup(int SlotId, string Tag, BackupEntry Entry, bool CanRemove, string? ArchivedUid = null)
+{
+    public bool AlreadyRegistered { get; init; }
+    public bool CanRestore => Entry.Kind == BackupKind.DeletedWorld && !AlreadyRegistered;
+}
 
 public sealed partial class BackupService
 {
@@ -65,10 +69,10 @@ public sealed partial class BackupService
         foreach (var root in Directory.EnumerateDirectories(BackupRoot))
         {
             var uid = Path.GetFileName(root);
-            if (!Guid.TryParseExact(uid, "N", out _) ||
-                registry.Slots.Any(s => uid.Equals(s.WorldGuid, StringComparison.OrdinalIgnoreCase))) continue;
+            if (!Guid.TryParseExact(uid, "N", out _)) continue;
+            var registered = registry.Slots.Any(s => uid.Equals(s.WorldGuid, StringComparison.OrdinalIgnoreCase));
             PathSafety.RejectReparse(root);
-            foreach (var path in Directory.EnumerateDirectories(root))
+            foreach (var path in registered ? Array.Empty<string>() : Directory.EnumerateDirectories(root))
             {
                 if (ReadEntry(path, false) is not { HasManagerManifest: true } entry) continue;
                 SnapshotManifest? manifest;
@@ -91,12 +95,46 @@ public sealed partial class BackupService
                 if (m is not { SchemaVersion: 1, FilesSha256.Count: > 0 } ||
                     !uid.Equals(m.WorldUid, StringComparison.OrdinalIgnoreCase)) continue;
                 var bytes = DirectoryBytes(path);
-                result.Add(new(m.SlotId, $"{m.Label} · 已删除 · {uid}", new BackupEntry(BackupKind.DeletedWorld,
+                result.Add(new(m.SlotId, $"{m.Label} · {(registered ? "已登记" : "已删除")} · {uid}", new BackupEntry(BackupKind.DeletedWorld,
                     "删除恢复副本", name, m.CreatedUtc, m.CreatedUtc.LocalDateTime.ToString("yyyy-MM-dd HH:mm:ss"),
-                    CountPlayerSaves(Path.Combine(path, "parked", uid)), bytes / 1048576d, path), true));
+                    CountPlayerSaves(Path.Combine(path, "parked", uid)), bytes / 1048576d, path), true) { AlreadyRegistered = registered });
             }
         }
         return result;
+    }
+
+    public Task<WorldImportResult> RestoreDeletedAsync(StoredBackup selected, WorldImportService importer, CancellationToken ct = default) =>
+        ServerOperations.For(context).RunAsync(async () =>
+        {
+            RequireCleanupAllowed();
+            processes.RequireStopped();
+            var registry = await slots.LoadAsync(ct);
+            if (importer.Context != context || !selected.CanRestore || !DeletedCopies(registry).Contains(selected))
+                throw new InvalidOperationException("恢复副本已变化或世界已登记，请刷新列表。");
+            var path = selected.Entry.Path;
+            var (slot, manifest) = VerifyDeletedCopy(path);
+            var profilePath = Path.Combine(path, "metadata", Path.GetFileName(context.StatePaths.WorldProfilePath(slot.Id)));
+            var profile = JsonSerializer.Deserialize(await File.ReadAllBytesAsync(profilePath, ct), ManagerJson.Default.WorldSettingsProfile)
+                ?? throw new InvalidDataException("副本缺少有效设置档。");
+            var prepared = await worldSettings.PrepareProfileSnapshotAsync(slot, profile, ct);
+            return await importer.ImportCoreAsync(Path.Combine(path, "parked", slot.WorldGuid), slot.WorldGuid, manifest.Label,
+                new(ExistingWorldSettingsMode.Custom, CustomValues: prepared.Values), ct, slot.Id, () =>
+                {
+                    var current = ValidateDeleteWorldSnapshot(path, slot);
+                    if (!HashMapsEqual(manifest.FilesSha256, current.FilesSha256))
+                        throw new InvalidOperationException("恢复期间副本已变化。");
+                });
+        }, ct);
+
+    private (SaveSlot Slot, DeleteWorldSnapshotManifest Manifest) VerifyDeletedCopy(string path)
+    {
+        var m = JsonSerializer.Deserialize(File.ReadAllBytes(Path.Combine(path, "manager-delete-manifest.json")),
+            ManagerJson.Default.DeleteWorldSnapshotManifest) ?? throw new InvalidDataException("恢复清单缺失。");
+        var slot = new SaveSlot { Id = m.SlotId, Tag = m.Label, WorldGuid = Path.GetFileName(Path.GetDirectoryName(path)!), ParkedFolder = m.ParkedFolder };
+        var verified = ValidateDeleteWorldSnapshot(path, slot);
+        if (Walk(path).Count(x => !x.IsDirectory) != verified.FilesSha256.Count + 1)
+            throw new InvalidOperationException("恢复副本包含未登记文件，已取消操作。");
+        return (slot, verified);
     }
 
     private void RequireCleanupAllowed()
@@ -153,12 +191,7 @@ public sealed partial class BackupService
                     {
                         if (!copies.Contains(item)) throw new InvalidOperationException("恢复副本已变化，请重新选择。");
                         var path = item.Entry.Path;
-                        var m = JsonSerializer.Deserialize(
-                            File.ReadAllBytes(Path.Combine(path, "manager-delete-manifest.json")), ManagerJson.Default.DeleteWorldSnapshotManifest)!;
-                        var slot = new SaveSlot { Id = m.SlotId, WorldGuid = Path.GetFileName(Path.GetDirectoryName(path)!), ParkedFolder = m.ParkedFolder };
-                        ValidateDeleteWorldSnapshot(path, slot);
-                        if (Walk(path).Count(x => !x.IsDirectory) != m.FilesSha256.Count + 1)
-                            throw new InvalidOperationException("恢复副本包含未登记文件，已取消清理。");
+                        var (_, m) = VerifyDeletedCopy(path);
                         verified.Add((path, m.FilesSha256.Keys.Append("manager-delete-manifest.json").ToHashSet(StringComparer.OrdinalIgnoreCase)));
                     }
                 });

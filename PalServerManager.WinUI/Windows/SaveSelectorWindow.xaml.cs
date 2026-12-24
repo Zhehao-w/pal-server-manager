@@ -45,7 +45,7 @@ public sealed partial class SaveSelectorWindow : Window
         _menu = new(() => ViewModel.IsBusy, busy => ViewModel.IsBusy = busy, message => ViewModel.Feedback = message);
         _menu.Populate(SettingsMenu, RootGrid, manager, serverRoot, showDataLocationAsync,
             OpenServerSetup_Click, OpenSteamUpdate_Click, BackupSpace_Click);
-        _steamNotice = new SteamUpdateNotice(UpdateBanner, SteamUpdateNoticeButton, serverRoot);
+        _steamNotice = new SteamUpdateNotice(UpdateBanner, SteamUpdateNoticeButton, UpdateStatus, serverRoot);
         VersionRun.Text = $"v{App.Version}";
         Title = $"{App.ProductName} · 选择存档并启动 · v{App.Version}";
         ExtendsContentIntoTitleBar = true;
@@ -77,6 +77,8 @@ public sealed partial class SaveSelectorWindow : Window
     private async void OpenServerSetup_Click(object sender, RoutedEventArgs e) =>
         await _menu.RunAsync(() => DataLocationDialog.OpenSetupAsync(RootGrid.XamlRoot));
 
+    private void RetryUpdate_Click(object sender, RoutedEventArgs e) => _steamNotice.Refresh();
+
     private async void OpenSteamUpdate_Click(object sender, RoutedEventArgs e) =>
         await _menu.RunAsync(async () =>
         {
@@ -84,17 +86,34 @@ public sealed partial class SaveSelectorWindow : Window
                 Complete(new StartupChoice(StartupMode.Existing, (await _slots.LoadAsync()).ActiveSlotId));
         });
 
+    private void WorldRow_SizeChanged(object sender, SizeChangedEventArgs e) =>
+        WindowPlacement.FitColumn((Grid)sender, 3, .9, 84);
+
+    private async void WorldSize_Click(object sender, RoutedEventArgs e)
+    {
+        if (ViewModel.SelectedSave is not { } save) return;
+        await _menu.RunAsync(async () =>
+        {
+            var bytes = await _slots.WorldBytesAsync(save.Id, save.WorldUid);
+            ViewModel.Feedback = $"{save.Tag} · 整个世界 {bytes / 1048576d:N1} MB（含玩家及游戏自带备份）";
+        });
+    }
+
     private void CopyWorldUid_Click(object sender, RoutedEventArgs e)
     {
         if (ViewModel.SelectedSave is not { } save) return;
         ViewModel.Feedback = ManagerDialogs.CopyText(save.WorldUid) ? $"已复制 {save.Tag} 的世界 UID。" : save.WorldUid;
     }
 
-    private async void CheckStartupConfiguration_Click(object sender, RoutedEventArgs e) =>
-        await _menu.RunAsync(() => ServerConfigurationDialog.ShowAsync(RootGrid.XamlRoot, _manager));
+    private async void CheckStartupConfiguration_Click(object sender, RoutedEventArgs e)
+    {
+        var update = false;
+        if (await _menu.RunAsync(() => ServerConfigurationDialog.ShowAsync(RootGrid.XamlRoot, _manager, () => update = true)) && update)
+            OpenSteamUpdate_Click(sender, e);
+    }
 
     private async void BackupSpace_Click(object sender, RoutedEventArgs e) =>
-        await _menu.RunAsync(() => SteamServerDialogs.BackupSpaceAsync(RootGrid.XamlRoot, _manager.Backups, BackupWarning));
+        await _menu.RunAsync(() => SteamServerDialogs.BackupSpaceAsync(RootGrid.XamlRoot, _manager, BackupWarning, id => ViewModel.RefreshSavesAsync(id)));
 
     public Task<StartupChoice?> ShowAsync()
     {
@@ -231,7 +250,7 @@ public sealed partial class SaveSelectorWindow : Window
             await empty.ShowAsync();
             return [];
         }
-        var list = new ListView { MinWidth = 0, MaxHeight = 360, SelectionMode = ListViewSelectionMode.Multiple };
+        var list = new ListView { MinWidth = 0, MaxHeight = Math.Clamp(RootGrid.ActualHeight - 300, 96, 360), SelectionMode = ListViewSelectionMode.Multiple };
         foreach (var world in valid)
             list.Items.Add(new ListViewItem { Tag = world,
                 Content = new TextBlock { Text = $"{world.FolderName}   ·   {world.WorldUid}", TextTrimming = TextTrimming.CharacterEllipsis } });
@@ -284,7 +303,7 @@ public sealed partial class SaveSelectorWindow : Window
 
     private async Task<WorldObservation?> ShowDiscoveryAsync(WorldDiscoveryReport report)
     {
-        var list = new ListView { MinWidth = 0, MaxHeight = 390, SelectionMode = ListViewSelectionMode.Single };
+        var list = new ListView { MinWidth = 0, MaxHeight = Math.Clamp(RootGrid.ActualHeight - 300, 96, 390), SelectionMode = ListViewSelectionMode.Single };
         foreach (var observation in report.Worlds)
         {
             var status = observation.Status switch
@@ -373,7 +392,7 @@ public sealed partial class SaveSelectorWindow : Window
             form.Children.Add(new TextBlock { Text = "检测到 WorldOption.sav / WorldOptions.sav：导入的副本会保留原字节并可逆地停用，外部来源不变。",
                 TextWrapping = TextWrapping.Wrap, Foreground = (Brush)Application.Current.Resources["PalMintBrush"] });
         var dialog = new ContentDialog { XamlRoot = RootGrid.XamlRoot, Title = "导入现有存档", Content = form,
-            PrimaryButtonText = "继续", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close, MinWidth = 520 };
+            PrimaryButtonText = "继续", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close, MinWidth = Math.Clamp(RootGrid.ActualWidth - 72, 240, 520) };
         if (await dialog.ShowAsync() != ContentDialogResult.Primary) return null;
         var validatedTag = candidates.Count == 1 ? SaveSlotService.ValidateTag(tag.Text) : null;
         var selectedMode = ((ImportSourceOption)source.SelectedItem).Mode;

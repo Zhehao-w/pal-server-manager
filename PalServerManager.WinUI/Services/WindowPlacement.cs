@@ -34,6 +34,16 @@ internal static class WindowPlacement
         bar.ButtonInactiveBackgroundColor = Colors.Transparent;
     }
 
+    public static void FitColumn(Grid grid, int index, double weight, double minimum)
+    {
+        var compact = grid.ActualWidth < 740;
+        var column = grid.ColumnDefinitions[index];
+        column.MinWidth = compact ? 0 : minimum;
+        column.Width = compact ? new GridLength(0) : new GridLength(weight, GridUnitType.Star);
+        foreach (var cell in grid.Children.OfType<FrameworkElement>().Where(cell => Grid.GetColumn(cell) == index))
+            cell.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+    }
+
     public static void Fit(AppWindow window, Grid root, ScrollViewer viewport, Grid content, int width, int height)
     {
         void ApplyMinimum()
@@ -47,9 +57,16 @@ internal static class WindowPlacement
         void SizeContent()
         {
             content.Width = Math.Max(width, viewport.ActualWidth - 1);
-            content.Height = Math.Max(height, viewport.ActualHeight - 1);
+            // Keep the flexible list usable when warnings, wrapped actions or text scaling add rows.
+            var fixedRows = content.Children.OfType<FrameworkElement>().Where(child => Grid.GetRow(child) != 2 &&
+                child.Visibility == Visibility.Visible).Sum(child => child.ActualHeight + child.Margin.Top + child.Margin.Bottom);
+            var needed = fixedRows + content.Padding.Top + content.Padding.Bottom +
+                content.RowSpacing * (content.RowDefinitions.Count - 1) + 176;
+            content.Height = Math.Max(Math.Max(height, needed), viewport.ActualHeight - 1);
         }
 
+        foreach (var child in content.Children.OfType<FrameworkElement>().Where(child => Grid.GetRow(child) != 2))
+            child.SizeChanged += (_, _) => SizeContent();
         viewport.SizeChanged += (_, _) => SizeContent();
         root.Loaded += (_, _) =>
         {

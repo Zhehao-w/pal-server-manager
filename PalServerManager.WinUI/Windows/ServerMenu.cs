@@ -38,8 +38,8 @@ internal sealed class ServerMenu(Func<bool> busy, Action<bool> setBusy, Action<s
             menu.Items.Insert(index ?? menu.Items.Count, item);
         }
 
-        Add("服务器设置…", setup, 0);
-        Add("服务器更新…", update, 1);
+        Add("服务器安装与更新…", update, 0);
+        Add("切换或重新定位服务器…", setup, 1);
         Add("启动参数…", async (_, _) => await RunAsync(() => SteamServerDialogs.LaunchOptionsAsync(root.XamlRoot, manager, server)), 2);
         Add("服务器诊断…", async (_, _) => await RunAsync(() => SteamServerDialogs.DiagnosticsAsync(root.XamlRoot, manager, server)), 3);
         Add("备份空间…", backups, 4);

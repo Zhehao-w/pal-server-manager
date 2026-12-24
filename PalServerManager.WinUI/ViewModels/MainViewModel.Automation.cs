@@ -64,6 +64,30 @@ public partial class MainViewModel
         StatusMessage = value ? "本次已开启：空服保存关服后关闭电脑；重新打开管理器后恢复为关闭。" : "空服处理将只保存并关服，电脑保持开启。";
     }
 
+    [ObservableProperty] public partial string ShutdownMessage { get; set; } = "";
+    [NotifyPropertyChangedFor(nameof(Available), nameof(CanOperate))]
+    [ObservableProperty] public partial bool ShutdownPending { get; set; }
+    [ObservableProperty] public partial string SaveTime { get; set; } = "本次尚未保存";
+
+    private void RefreshPower()
+    {
+        var seconds = _manager.ShutdownSeconds;
+        ShutdownPending = seconds > 0;
+        ShutdownMessage = ShutdownPending ? $"Windows 将在约 {seconds} 秒后关机，请保存其他工作。" : "";
+    }
+
+    [RelayCommand]
+    private async Task AbortShutdownAsync()
+    {
+        try
+        {
+            await _manager.CancelShutdownAsync();
+            StatusMessage = "已取消 Windows 关机。";
+        }
+        catch (Exception error) { ShowError(error.Message); }
+        finally { RefreshPower(); }
+    }
+
     private async Task TickShutdownAsync(DateTimeOffset now, CancellationToken token)
     {
         _shutdown.ExpireStaleSample(now);
@@ -115,7 +139,10 @@ public partial class MainViewModel
             try
             {
                 var now = DateTimeOffset.Now;
-                await TickShutdownAsync(now, cancellationToken);
+                RefreshPower();
+                if (_manager.LastSave is { } saved) SaveTime = $"管理器保存于 {saved:HH:mm:ss}";
+                if (!ShutdownPending) await TickShutdownAsync(now, cancellationToken);
+                if (!OperationFailed && !IsBusy && _clearStatusAt <= now) StatusMessage = "";
                 if (now >= _nextPlayerDurationUpdate && Players.Any(player => player.Status == "在线"))
                 {
                     ApplyPlayerSnapshot(_roster.GetCurrentSnapshot(now));

@@ -144,14 +144,13 @@ public partial class App : Application
             var journal = new OperationJournalService(context, safeFiles);
             var deletion = new DeleteWorldService(context, processes, slots, identity, backups, safeFiles, journal, logging);
             var discovery = new WorldDiscoveryService(context.ServerPaths, context.StatePaths);
-            var importer = new WorldImportService(context, processes, slots, worldSettings, identity, discovery, worldOptions, journal, logging);
             var manager = new ServerManagerService(context, processes, rest, slots, worldSettings, keepAwake, backups, identity, worldOptions, builds, journal, safeFiles, new PowerService(), logging);
             SaveSelectorWindow? selector = null;
             StartupChoice? startupChoice = null;
             if (!processes.GetSnapshot().IsRunning)
             {
                 var selectorViewModel = new SaveSelectorViewModel(slots, backups, worldSettings, deletion, manager);
-                selector = new SaveSelectorWindow(selectorViewModel, worldSettings, slots, discovery, importer, manager, context.ServerPaths.ServerRoot, ShowDataLocationAsync);
+                selector = new SaveSelectorWindow(selectorViewModel, worldSettings, slots, discovery, manager.Importer, manager, context.ServerPaths.ServerRoot, ShowDataLocationAsync);
                 var selectorChoice = selector.ShowAsync();
                 dataChoice?.Close();
                 dataChoice = null;

@@ -35,7 +35,11 @@
         </Grid.RowDefinitions>
 
         <StackPanel Spacing="3" Margin="0,0,0,2">
-          <TextBlock Text="选择存档" FontSize="23" FontWeight="SemiBold" />
+          <Grid>
+            <TextBlock Text="选择存档" FontSize="23" FontWeight="SemiBold" />
+            <Button x:Name="UpdateStatus" HorizontalAlignment="Right" Content="检查更新" Click="RetryUpdate_Click"
+                    Style="{StaticResource CompactPalButtonStyle}" ToolTipService.ToolTip="重新检查 SteamCMD 更新"/>
+          </Grid>
           <TextBlock Text="双击世界即可启动。回档仅适用于标记为「当前」的世界。" Foreground="{StaticResource PalMutedTextBrush}" FontSize="12" />
           <InfoBar x:Name="BackupWarning" IsOpen="False" Severity="Warning" IsClosable="True">
             <InfoBar.ActionButton>
@@ -55,7 +59,7 @@
             <Grid.ColumnDefinitions><ColumnDefinition Width="*" /><ColumnDefinition Width="Auto" /><ColumnDefinition Width="Auto" /></Grid.ColumnDefinitions>
             <StackPanel Spacing="2" VerticalAlignment="Center">
               <TextBlock Text="发现未管理的现有存档" FontWeight="SemiBold" FontSize="12" />
-              <TextBlock x:Name="MigrationNoticeText" Foreground="{StaticResource PalMutedTextBrush}" FontSize="12" />
+              <TextBlock x:Name="MigrationNoticeText" TextWrapping="Wrap" Foreground="{StaticResource PalMutedTextBrush}" FontSize="12" />
             </StackPanel>
             <Button Grid.Column="1" Content="导入…" Click="ImportDiscovered_Click" Style="{StaticResource PrimaryPalButtonStyle}" />
             <Button Grid.Column="2" Content="稍后" Click="DismissMigrationNotice_Click" Style="{StaticResource CompactPalButtonStyle}" />
@@ -86,14 +90,14 @@
           <Border Grid.Row="1" Style="{StaticResource GroupedSurfaceStyle}" Padding="0">
             <Grid>
               <Grid.RowDefinitions><RowDefinition Height="32" /><RowDefinition Height="*" /></Grid.RowDefinitions>
-              <Grid Background="{StaticResource PalTableHeaderBrush}" Padding="12,0" ColumnSpacing="7">
+              <Grid Background="{StaticResource PalTableHeaderBrush}" Padding="12,0" ColumnSpacing="7" SizeChanged="WorldRow_SizeChanged">
                 <Grid.ColumnDefinitions><ColumnDefinition Width="34" /><ColumnDefinition Width="1.6*" MinWidth="90" /><ColumnDefinition Width="58" /><ColumnDefinition Width="0.9*" MinWidth="84" /><ColumnDefinition Width="76" /><ColumnDefinition Width="58" /><ColumnDefinition Width="1.1*" MinWidth="90" /></Grid.ColumnDefinitions>
-                <TextBlock Text="编号" Style="{StaticResource TableHeaderTextStyle}" /><TextBlock Grid.Column="1" Text="世界名称" Style="{StaticResource TableHeaderTextStyle}" /><TextBlock Grid.Column="2" Text="状态" Style="{StaticResource TableHeaderTextStyle}" /><TextBlock Grid.Column="3" Text="世界 UID" Style="{StaticResource TableHeaderTextStyle}" /><TextBlock Grid.Column="4" Text="大小" Style="{StaticResource TableHeaderTextStyle}" /><TextBlock Grid.Column="5" Text="玩家" Style="{StaticResource TableHeaderTextStyle}" /><TextBlock Grid.Column="6" Text="最后保存" Style="{StaticResource TableHeaderTextStyle}" />
+                <TextBlock Text="编号" Style="{StaticResource TableHeaderTextStyle}" /><TextBlock Grid.Column="1" Text="世界名称" Style="{StaticResource TableHeaderTextStyle}" /><TextBlock Grid.Column="2" Text="状态" Style="{StaticResource TableHeaderTextStyle}" /><TextBlock Grid.Column="3" Text="世界 UID" Style="{StaticResource TableHeaderTextStyle}" /><TextBlock Grid.Column="4" Text="主存档" ToolTipService.ToolTip="Level.sav 大小，点击下方占用详情可统计整个世界" Style="{StaticResource TableHeaderTextStyle}" /><TextBlock Grid.Column="5" Text="玩家" Style="{StaticResource TableHeaderTextStyle}" /><TextBlock Grid.Column="6" Text="最后保存" Style="{StaticResource TableHeaderTextStyle}" />
               </Grid>
               <ListView Grid.Row="1" ItemsSource="{x:Bind ViewModel.Saves}" SelectedItem="{x:Bind ViewModel.SelectedSave, Mode=TwoWay}" SelectionMode="Single" DoubleTapped="SaveList_DoubleTapped" ItemContainerStyle="{StaticResource SelectableSaveItemStyle}">
                 <ListView.ItemTemplate>
                   <DataTemplate x:DataType="models:SaveSlotDisplay">
-                    <Grid Height="54" Padding="12,0" ColumnSpacing="7">
+                    <Grid Height="54" Padding="12,0" ColumnSpacing="7" SizeChanged="WorldRow_SizeChanged">
                       <Grid.ColumnDefinitions><ColumnDefinition Width="34" /><ColumnDefinition Width="1.6*" MinWidth="90" /><ColumnDefinition Width="58" /><ColumnDefinition Width="0.9*" MinWidth="84" /><ColumnDefinition Width="76" /><ColumnDefinition Width="58" /><ColumnDefinition Width="1.1*" MinWidth="90" /></Grid.ColumnDefinitions>
                       <TextBlock Text="{x:Bind Id}" Style="{StaticResource TableCellTextStyle}" />
                       <StackPanel Grid.Column="1" VerticalAlignment="Center">
@@ -104,7 +108,7 @@
                       <TextBlock Grid.Column="3" Text="{x:Bind ShortUid}" ToolTipService.ToolTip="{x:Bind WorldUid}" Style="{StaticResource TableCellTextStyle}" TextTrimming="CharacterEllipsis" FontFamily="Cascadia Mono, Consolas" FontSize="12" />
                       <TextBlock Grid.Column="4" Text="{x:Bind Size}" Style="{StaticResource TableCellTextStyle}" />
                       <TextBlock Grid.Column="5" Text="{x:Bind Players}" Style="{StaticResource TableCellTextStyle}" />
-                      <TextBlock Grid.Column="6" Text="{x:Bind Updated}" Style="{StaticResource TableCellTextStyle}" FontSize="12" />
+                      <TextBlock Grid.Column="6" TextTrimming="CharacterEllipsis" ToolTipService.ToolTip="{x:Bind Updated}" Text="{x:Bind Updated}" Style="{StaticResource TableCellTextStyle}" FontSize="12" />
                     </Grid>
                   </DataTemplate>
                 </ListView.ItemTemplate>
@@ -116,6 +120,7 @@
         <Grid Grid.Row="3" RowSpacing="6">
           <Grid.RowDefinitions><RowDefinition Height="Auto" /><RowDefinition Height="Auto" /></Grid.RowDefinitions>
           <TextBlock Text="所选世界" Style="{StaticResource SectionHeadingStyle}" />
+          <Button Content="占用详情" Click="WorldSize_Click" Margin="0,0,134,0" HorizontalAlignment="Right" Style="{StaticResource CompactPalButtonStyle}" />
           <Button Content="复制世界 UID" Click="CopyWorldUid_Click" HorizontalAlignment="Right" Style="{StaticResource CompactPalButtonStyle}" />
           <Border Grid.Row="1" Style="{StaticResource GroupedSurfaceStyle}" Padding="14,10">
             <Grid ColumnSpacing="9">

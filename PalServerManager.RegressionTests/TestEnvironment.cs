@@ -124,5 +124,7 @@ sealed class SyntheticRest : HttpMessageHandler
 
 sealed class RejectPower : IPowerService
 {
-    public void ScheduleShutdown() => throw new Exception("unexpected shutdown");
+    public int SecondsRemaining => 0;
+    public Task CancelShutdownAsync() => throw new Exception("unexpected cancellation");
+    public Task ScheduleShutdownAsync() => throw new Exception("unexpected shutdown");
 }

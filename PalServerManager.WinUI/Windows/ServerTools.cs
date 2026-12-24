@@ -66,26 +66,50 @@ internal static partial class SteamServerDialogs
         body.Children.Add(Line("下次通过管理器启动时生效。留空使用游戏默认值，修改游戏端口后请核对防火墙和端口转发。"));
         var fields = new Dictionary<string, TextBox>();
         var flags = new Dictionary<string, CheckBox>();
+        var section = body;
+        StackPanel Group(string name, bool expanded)
+        {
+            var panel = Body();
+            body.Children.Add(new Expander { Header = name, Content = panel, IsExpanded = expanded,
+                HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch });
+            return panel;
+        }
         void Field(string key, string label, string hint)
         {
             var value = args.FirstOrDefault(a => a.StartsWith(key + "=", StringComparison.OrdinalIgnoreCase));
             var box = new TextBox { Header = label, PlaceholderText = hint, Text = value?.Split('=')[1] ?? "" };
             fields.Add(key, box);
-            body.Children.Add(box);
+            section.Children.Add(box);
         }
         void Flag(string key, string label)
         {
             var box = new CheckBox { Content = label, IsChecked = args.Contains(key, StringComparer.OrdinalIgnoreCase) };
             flags.Add(key, box);
-            body.Children.Add(box);
+            section.Children.Add(box);
         }
         Field("-port", "本地游戏端口（UDP）", "8211");
-        Field("-publicport", "对外公布端口", "映射后的端口");
-        Field("-publicip", "对外公布 IP", "自动检测");
+        Field("-players", "最大玩家数（1–128，覆盖世界设置）", "使用世界设置");
         Flag("-publiclobby", "在社区服务器列表中公开");
+        var network = Body();
+        section = network;
+        body.Children.Add(network);
+        Field("-publicip", "公网 IP", "自动检测");
+        Field("-publicport", "公网端口", "自动检测");
+        section.Children.Add(Line("仅用于社区列表公布，不改变本地监听端口。关闭公开后保留填写的值。"));
+        section = Group("高级性能设置", args.Any(a => a.Contains("thread", StringComparison.OrdinalIgnoreCase)));
+        section.Children.Add(Line("游戏 1.0 及以后建议优先使用默认线程设置。指定工作线程数需要下列三项同时开启。"));
         Flag("-useperfthreads", "启用性能线程");
         Flag("-NoAsyncLoadingThread", "禁用异步加载线程");
         Flag("-UseMultithreadForDS", "启用专用服务器多线程");
+        Field("-NumberOfWorkerThreadsServer", "工作线程数", "游戏默认");
+        section = Group("日志与 API", args.Any(a => a.StartsWith("-log", StringComparison.OrdinalIgnoreCase) || a.EndsWith("-api", StringComparison.OrdinalIgnoreCase)));
+        var format = new ComboBox { Header = "日志格式", HorizontalAlignment = HorizontalAlignment.Stretch };
+        foreach (var label in new[] { "游戏默认", "Text", "Json" }) format.Items.Add(label);
+        format.SelectedIndex = args.FirstOrDefault(a => a.StartsWith("-logformat=", StringComparison.OrdinalIgnoreCase))?.ToLowerInvariant()
+            switch { "-logformat=text" => 1, "-logformat=json" => 2, _ => 0 };
+        section.Children.Add(format);
+        Flag("-enable-gamedata-api", "启用游戏数据 API（默认关闭）");
+        body.Children.Add(Line("原命令  PalServer.exe " + string.Join(' ', args), selectable: true));
         var preview = Line("", selectable: true);
         body.Children.Add(preview);
         var reset = Button("恢复默认参数");
@@ -94,29 +118,25 @@ internal static partial class SteamServerDialogs
         string text = "";
         void Refresh()
         {
+            network.Visibility = flags["-publiclobby"].IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
             var tokens = new List<string>();
+            dialog.IsPrimaryButtonEnabled = false;
             foreach (var (key, box) in fields)
             {
                 var value = box.Text.Trim();
                 if (value.Length == 0) continue;
-                var token = key + "=" + value;
-                try
-                {
-                    if (SteamServerOptions.Parse(token).Length != 1) throw new InvalidOperationException();
-                }
-                catch (InvalidOperationException)
-                {
-                    preview.Text = $"{box.Header}请填写{(key == "-publicip" ? "有效 IP 地址" : "1 到 65535 之间的整数")}。";
-                    dialog.IsPrimaryButtonEnabled = false;
-                    return;
-                }
-                tokens.Add(token);
+                if (value.Any(char.IsWhiteSpace)) { preview.Text = $"{box.Header}不能包含空格。"; return; }
+                tokens.Add(key + "=" + value);
             }
             tokens.AddRange(flags.Where(pair => pair.Value.IsChecked == true).Select(pair => pair.Key));
+            if (format.SelectedIndex > 0) tokens.Add("-logformat=" + format.SelectedItem);
             text = string.Join(' ', tokens);
-            preview.Text = tokens.Count == 0 ? "使用默认启动方式" : text;
+            try { SteamServerOptions.Parse(text); }
+            catch (InvalidOperationException error) { preview.Text = error.Message; return; }
+            preview.Text = "下次启动  PalServer.exe " + text + (text.Length == 0 && original?.Length > 0 ? "\n保存后将移除原有全部参数。" : "");
             dialog.IsPrimaryButtonEnabled = true;
         }
+        format.SelectionChanged += (_, _) => Refresh();
         foreach (var box in fields.Values) box.TextChanged += (_, _) => Refresh();
         foreach (var box in flags.Values)
         {
@@ -125,6 +145,7 @@ internal static partial class SteamServerDialogs
         }
         reset.Click += (_, _) =>
         {
+            format.SelectedIndex = 0;
             foreach (var box in fields.Values) box.Text = "";
             foreach (var box in flags.Values) box.IsChecked = false;
         };

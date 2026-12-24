@@ -15,15 +15,32 @@ public static class SteamServerOptions
         foreach (var arg in args)
         {
             var pair = arg.Split('=', 2);
+            bool Positive(int max) => pair.Length == 2 && pair[1].All(char.IsAsciiDigit) &&
+                int.TryParse(pair[1], out var n) && n > 0 && n <= max;
             var valid = pair[0].ToLowerInvariant() switch
             {
                 "-port" or "-publicport" => pair.Length == 2 && pair[1].Length <= 5 && pair[1].All(char.IsAsciiDigit) && ushort.TryParse(pair[1], out var port) && port > 0,
+                "-players" => Positive(128),
+                "-numberofworkerthreadsserver" => Positive(int.MaxValue),
+                "-logformat" => pair.Length == 2 && pair[1].ToLowerInvariant() is "text" or "json",
+                "-enable-gamedata-api" => pair.Length == 1,
                 "-publicip" => pair.Length == 2 && IsAddress(pair[1]),
                 "-publiclobby" or "-useperfthreads" or "-noasyncloadingthread" or "-usemultithreadfords" => pair.Length == 1,
                 _ => false
             };
-            if (!valid || !seen.Add(pair[0])) throw new InvalidOperationException("启动参数无效、重复或不在支持列表中。");
+            if (!valid) throw new InvalidOperationException(pair[0].ToLowerInvariant() switch
+            {
+                "-port" or "-publicport" => "游戏端口和公网端口应为 1 到 65535 之间的整数。",
+                "-players" => "最大玩家数应为 1 到 128 之间的整数。",
+                "-numberofworkerthreadsserver" => "工作线程数应为正整数。",
+                "-publicip" => "请输入有效的公网 IP 地址。",
+                _ => "启动参数无效或不在支持列表中。"
+            });
+            if (!seen.Add(pair[0])) throw new InvalidOperationException("启动参数重复。");
         }
+        if (seen.Contains("-NumberOfWorkerThreadsServer") &&
+            !(seen.Contains("-useperfthreads") && seen.Contains("-NoAsyncLoadingThread") && seen.Contains("-UseMultithreadForDS")))
+            throw new InvalidOperationException("指定工作线程数时，请同时勾选三个多线程选项。");
         return args;
     }
 

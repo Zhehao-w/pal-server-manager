@@ -11,14 +11,14 @@ public sealed class SteamInstallationService(AppPaths app, ServerRegistryService
         : this(app, registry) => provider = simulated;
 
     public async Task<SteamCmdInstallation> InstallAsync(string tools, string game, string args, RegisteredServer? source,
-        bool registered, RegisteredServer? recover, IProgress<string> progress, CancellationToken ct)
+        bool registered, RegisteredServer? recover, IProgress<string> progress, CancellationToken ct, bool resume = false)
     {
         tools = ExplicitRoot(tools);
         game = ExplicitRoot(game);
         var paths = new ServerPaths(game);
         SteamServerOptions.Parse(args);
         ValidateDestination(tools, game, app, source);
-        if (recover is null && Directory.Exists(paths.SavedRoot) && Directory.EnumerateFileSystemEntries(paths.SavedRoot).Any())
+        if (!resume && recover is null && Directory.Exists(paths.SavedRoot) && Directory.EnumerateFileSystemEntries(paths.SavedRoot).Any())
             throw new InvalidOperationException("目标已有存档或配置，不会覆盖。若已完成复制，请使用「重新定位」。");
         var document = await registry.LoadAsync(ct);
         if (document.Servers.Any(item => Overlaps(item.ServerRoot, tools) ||
@@ -33,6 +33,18 @@ public sealed class SteamInstallationService(AppPaths app, ServerRegistryService
                 throw new InvalidOperationException("请先完成原服务器接入，再迁移。");
             if (!registered && !(await state.CheckAttachAsync(source, ct)).CanAttach)
                 throw new InvalidOperationException("请先解决原服务器的接入问题，再迁移。");
+        }
+        if (resume)
+        {
+            if (source is null || recover is not null || SteamCmdProvider.IsUpdatePending(game))
+                throw new InvalidOperationException("请先完成 SteamCMD 安装，再继续迁移。");
+            await provider.RequireApprovedToolAsync(game, tools, ct);
+            var existing = provider.InspectInstallation(game);
+            _ = SteamServerOptions.Read(paths);
+            var migration = new SteamSavedMigrationService(app, progress);
+            if (registered) await migration.MigrateRegisteredAsync(registry, source, game, ct, resume: true);
+            else await migration.CopySavedAsync(source, game, ct, resume: true);
+            return existing;
         }
         if (recover is not null) await provider.RequireApprovedToolAsync(game, tools, ct);
         var installed = await provider.InstallOrUpdatePalServerAsync(tools, game, ct, progress: progress);

@@ -87,7 +87,12 @@ public partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty] public partial bool IdleShutdownPowerOff { get; set; }
     [ObservableProperty] public partial string AutomationSummary { get; set; } = "正在读取自动关服设置…";
     [ObservableProperty] public partial bool OperationFailed { get; set; }
-    partial void OnStatusMessageChanged(string value) => OperationFailed = false;
+    private DateTimeOffset _clearStatusAt;
+    partial void OnStatusMessageChanged(string value)
+    {
+        OperationFailed = false;
+        _clearStatusAt = DateTimeOffset.Now.AddSeconds(8);
+    }
 
     internal void ShowError(string message)
     {
@@ -95,7 +100,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         OperationFailed = true;
     }
 
-    public bool Available => !IsBusy;
+    public bool Available => !IsBusy && !ShutdownPending;
     public bool CanOperate => Available && IsServerRunning;
     [NotifyPropertyChangedFor(nameof(Available), nameof(CanOperate))]
     [ObservableProperty] public partial bool IsBusy { get; set; }
@@ -193,7 +198,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         finally { IsBusy = false; }
     }
 
-    private Task ReloadAsync() => ReloadAsync(_lifetime.Token);
+    internal Task ReloadAsync() => ReloadAsync(_lifetime.Token);
 
     private async Task ReloadAsync(CancellationToken token)
     {
@@ -298,6 +303,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private async Task<bool> RunOperationAsync(string description, Func<CancellationToken, Task> operation, bool refreshAfterOperation = true)
     {
         if (IsBusy) return false;
+        if (_manager.ShutdownSeconds > 0) { ShowError("请先取消 Windows 关机。"); return false; }
         IsBusy = true;
         OperationFailed = false;
         StatusMessage = $"{description}，请稍候…";
@@ -313,6 +319,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         catch (Exception exception) { ShowError($"{description}失败：{exception.Message}"); }
         finally
         {
+            RefreshPower();
             try { if (refreshAfterOperation && !_lifetime.IsCancellationRequested) await ReloadAsync(); }
             catch (Exception error)
             {
@@ -342,6 +349,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
             {
                 if (ConfirmAsync is null || !await ConfirmAsync("管理设置保存失败", $"{error.Message}\n放弃未保存的设置并继续退出？")) return false;
             }
+            if (_manager.ShutdownSeconds > 0)
+                return ConfirmAsync != null && await ConfirmAsync("Windows 正在倒计时关机", "退出后 Windows 仍会关机，且无法再通过管理器撤销。确定退出？");
             bool? running;
             try { running = (await _processes.GetSnapshotAsync(_lifetime.Token)).IsRunning; }
             catch (InvalidOperationException) { running = null; }

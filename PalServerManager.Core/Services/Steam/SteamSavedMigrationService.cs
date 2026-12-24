@@ -55,19 +55,30 @@ public sealed class SteamSavedMigrationService(AppPaths app, IProgress<string>? 
     private const string PreviousSteamInstallFile = "PreviousSteamInstall.json";
     internal sealed record PreviousSteamInstall(string SourceRoot);
 
+    public static bool HasCopy(RegisteredServer source, string targetRoot)
+    {
+        var marker = Path.Combine(targetRoot, Origin);
+        var saved = new ServerPaths(targetRoot).SavedRoot;
+        if (!File.Exists(marker) || !Directory.Exists(saved)) return false;
+        PathSafety.RejectReparse(saved);
+        if (!Directory.EnumerateFileSystemEntries(saved).Any()) return false;
+        PathSafety.RejectReparse(marker);
+        return PathSafety.PathsEqual(ReadPrevious(marker).SourceRoot, source.ServerRoot);
+    }
+
     public async Task<RegisteredServer> MigrateRegisteredAsync(ServerRegistryService registry, RegisteredServer source,
-        string targetServerRoot, CancellationToken cancellationToken = default)
+        string targetServerRoot, CancellationToken cancellationToken = default, bool resume = false)
     {
         var document = await registry.LoadAsync(cancellationToken);
         if (!document.Servers.Contains(source))
             throw new InvalidOperationException("源服务器的登记已变化，请重新选择。");
-        await CopySavedAsync(source, targetServerRoot, cancellationToken);
+        await CopySavedAsync(source, targetServerRoot, cancellationToken, resume);
         var state = ServerStatePaths.ForRegisteredServer(app, source);
         // Commit before changing the registry. If relocation fails, this record is inert at the old path.
         await new SafeFileService().WriteJsonAsync(Path.Combine(state.StateRoot, PreviousSteamInstallFile),
             new PreviousSteamInstall(Path.GetFullPath(source.ServerRoot)),
             cancellationToken: cancellationToken);
-        return await registry.RelocateAsync(source.Id, new ServerPaths(targetServerRoot).ServerExe, cancellationToken);
+        return await registry.RelocateAsync(source.Id, new ServerPaths(targetServerRoot).ServerExe, cancellationToken, source);
     }
 
     internal static async Task CarryOriginAsync(PalContext context, SafeFileService files, CancellationToken ct)
@@ -108,7 +119,7 @@ public sealed class SteamSavedMigrationService(AppPaths app, IProgress<string>? 
 
     // Copies only game-managed Saved data. Same-ID registry relocation is a separate
     // operation and requires an independent identity check against the copied world.
-    public async Task CopySavedAsync(RegisteredServer source, string targetServerRoot, CancellationToken cancellationToken = default)
+    public async Task CopySavedAsync(RegisteredServer source, string targetServerRoot, CancellationToken cancellationToken = default, bool resume = false)
     {
         var original = PalContext.ForRegisteredServer(app, source);
         var target = new ServerPaths(Path.GetFullPath(targetServerRoot));
@@ -125,6 +136,18 @@ public sealed class SteamSavedMigrationService(AppPaths app, IProgress<string>? 
         PathSafety.RejectReparse(sourceSaved);
         PathSafety.RejectReparse(targetSaved);
         RequireStoppedAndClean();
+        if (resume)
+        {
+            if (!HasCopy(source, target.ServerRoot))
+                throw new InvalidOperationException("迁移来源不匹配，请重新核对目录。");
+            progress?.Report("正在重新验证两端的完整存档与配置，不会覆盖任何文件…");
+            var expected = await InventoryAsync(sourceSaved, cancellationToken);
+            Verify(expected, await InventoryAsync(targetSaved, cancellationToken));
+            Verify(expected, await InventoryAsync(sourceSaved, cancellationToken));
+            RequireStoppedAndClean();
+            cancellationToken.ThrowIfCancellationRequested();
+            return;
+        }
         RequireEmptyTarget();
 
         Directory.CreateDirectory(targetParent);

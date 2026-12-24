@@ -60,12 +60,17 @@ public static class WorldSettingsEditorDialog
         var filter = new ComboBox { PlaceholderText = "分类", MinWidth = 120 };
         filter.Items.Add("全部分类");
         filter.SelectedIndex = 0;
-        var changedOnly = new CheckBox { Content = "仅看修改" };
+        var changedOnly = new CheckBox { Content = "仅看未保存" };
         var counter = new TextBlock { VerticalAlignment = VerticalAlignment.Center };
-        var toolbar = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 12 };
+        var toolbar = new StackPanel { Orientation = xamlRoot.Size.Width < 560 ? Orientation.Vertical : Orientation.Horizontal, Spacing = 8 };
         toolbar.Children.Add(filter);
         toolbar.Children.Add(changedOnly);
         toolbar.Children.Add(counter);
+        var undo = new Button { Content = "撤销本次编辑" };
+        toolbar.Children.Add(undo);
+        var changes = new TextBlock { TextWrapping = TextWrapping.Wrap, FontSize = 12 };
+        var review = new Expander { Header = "修改预览 · 下次启动生效", Content = new ScrollViewer
+            { Content = changes, MaxHeight = 120 }, HorizontalAlignment = HorizontalAlignment.Stretch };
 
         foreach (var category in WorldSettingsService.ProfileDefinitions.Select(item => item.Category).Distinct())
         {
@@ -130,7 +135,17 @@ public static class WorldSettingsEditorDialog
                 group.Key.Visibility = any ? Visibility.Visible : Visibility.Collapsed;
             }
             clearFilter.Visibility = shown == 0 ? Visibility.Visible : Visibility.Collapsed;
-            counter.Text = $"显示 {shown} · 已改 {modified.Count}";
+            counter.Text = $"{shown} 项 · 已改 {modified.Count}";
+            undo.IsEnabled = modified.Count > 0;
+            review.Visibility = undo.IsEnabled ? Visibility.Visible : Visibility.Collapsed;
+            changes.Text = string.Join("\n", items.Where(i => modified.Contains(i.Definition.Key)).Select(i =>
+            {
+                var def = i.Definition;
+                if (controls[def.Key] is PasswordBox || def.Key.Contains("Password", StringComparison.OrdinalIgnoreCase))
+                    return $"{def.Label} · 已修改";
+                var value = Value(def);
+                return $"{def.Label}   {baseline[def.Key]} → {(value == "\0" ? "无效值" : value)}";
+            }));
         }
         foreach (var (def, _, _, reset) in items)
         {
@@ -170,6 +185,16 @@ public static class WorldSettingsEditorDialog
                 Refresh();
             }
         }
+        undo.Click += (_, _) =>
+        {
+            populating = true;
+            try { PopulateControls(items.Select(x => x.Definition).ToArray(), baseline, controls); }
+            finally { populating = false; }
+            modified.Clear();
+            changedOnly.IsChecked = false;
+            Refresh();
+            status.Text = "已撤销本次修改。";
+        };
         defaultsButton.Click += async (_, _) =>
         {
             try
@@ -204,6 +229,7 @@ public static class WorldSettingsEditorDialog
         var layout = new StackPanel { Spacing = 8 };
         layout.Children.Add(search);
         layout.Children.Add(toolbar);
+        body.Children.Insert(0, review);
         layout.Children.Add(scroll);
         layout.Children.Add(utility);
         var dialog = new ContentDialog
@@ -345,7 +371,7 @@ public static class WorldSettingsEditorDialog
                 return new TextBox { Text = raw.Trim().TrimStart('(').TrimEnd(')'), PlaceholderText = "Steam,Xbox,PS5,Mac" };
             default:
                 return definition.IsSecret
-                    ? new PasswordBox { Password = PalWorldIniDocument.Unquote(raw), PlaceholderText = "留空表示无密码" }
+                    ? new PasswordBox { PasswordRevealMode = PasswordRevealMode.Hidden, Password = PalWorldIniDocument.Unquote(raw), PlaceholderText = "留空表示无密码" }
                     : new TextBox { Text = PalWorldIniDocument.Unquote(raw) };
         }
     }

@@ -9,6 +9,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("shared server operation coordination", SharedServerOperationsAsync),
     ("monitor resets process and REST samples", MonitorSamplesAsync),
     ("manager-owned sleep protection, retry and reattach", KeepAwakeLifetimeAsync),
+    ("Windows shutdown acceptance and cancellation (simulated)", WindowsShutdownAsync),
     ("idle shutdown freshness, priority and retry", ShutdownTimingAsync),
     ("create-world rollback authority", CreateWorldRollbackRestoresBothAuthoritiesAsync),
     ("roster snapshot and shutdown persistence", PlayerRosterSnapshotAndShutdownPersistenceAsync),

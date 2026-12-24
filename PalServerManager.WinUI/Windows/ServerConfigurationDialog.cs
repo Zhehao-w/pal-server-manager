@@ -7,19 +7,34 @@ namespace HaoHaoTianTian.PalHR.Windows;
 
 internal static class ServerConfigurationDialog
 {
-    internal static Task ShowAsync(XamlRoot root, ServerManagerService manager) =>
+    internal static Task ShowAsync(XamlRoot root, ServerManagerService manager, Action? update = null) =>
         ShowAsync(root, () => manager.CheckStartupConfigurationAsync(),
-            (check, port, password) => manager.RepairConfigurationAsync(check, port, password));
+            (check, port, password) => manager.RepairConfigurationAsync(check, port, password),
+            () => SteamServerDialogs.LaunchOptionsAsync(root, manager, manager.ServerRoot), update);
 
     internal static async Task ShowAsync(XamlRoot root, Func<Task<ServerConfigurationCheck>> inspect,
-        Func<ServerConfigurationCheck, int, string, Task>? repair = null)
+        Func<ServerConfigurationCheck, int, string, Task>? repair = null, Func<Task>? options = null, Action? update = null)
     {
         var message = "";
         while (true)
         {
             var check = await inspect();
             var dialog = CreateReport(root, check, message, repair is not null);
+            var editOptions = check.InvalidArguments && options != null;
+            var resume = !editOptions && check.UpdatePending && update != null;
+            if (editOptions || resume)
+            {
+                dialog.SecondaryButtonText = editOptions ? "修改启动参数" : "修复更新";
+                if (check.Issues.Count == 1) dialog.PrimaryButtonText = "";
+            }
             var result = await dialog.ShowAsync();
+            if (result == ContentDialogResult.Secondary)
+            {
+                if (editOptions) await options!();
+                if (resume) { update!(); return; }
+                message = "";
+                continue;
+            }
             if (result == ContentDialogResult.None) return;
             message = "";
             if (result != ContentDialogResult.Primary || repair is null) continue;
@@ -97,7 +112,7 @@ internal static class ServerConfigurationDialog
         return new ContentDialog { XamlRoot = root, Title = check.Passed ? "配置检查通过" : "启动配置需要处理",
             PrimaryButtonText = editable && check.CanRepair ? (check.Passed ? "修改 REST" : "快速修复 REST") : "",
             SecondaryButtonText = "重新检查",
-            Content = new ScrollViewer { MaxHeight = 450, Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto },
+            Content = new ScrollViewer { MaxHeight = Math.Clamp(root.Size.Height - 180, 120, 450), Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto },
             CloseButtonText = "关闭", DefaultButton = ContentDialogButton.Close };
     }
 
