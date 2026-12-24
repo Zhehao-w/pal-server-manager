@@ -20,40 +20,44 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
             var worldPath = Path.Combine(slots.GetSlotPath(registry, slotId), worldGuid);
             var sources = new[]
             {
-                (BackupKind.Native, "游戏自动备份", context.ServerPaths.BuiltInBackupRoot(worldPath)),
-                (BackupKind.Protection, "回档前保护", context.StatePaths.WorldBackupRoot(worldGuid))
+                (BackupKind.Native, context.ServerPaths.BuiltInBackupRoot(worldPath)),
+                (BackupKind.Protection, context.StatePaths.WorldBackupRoot(worldGuid))
             };
             var result = new List<BackupEntry>();
             foreach (var source in sources)
             {
                 if (!includeNative && source.Item1 == BackupKind.Native) continue;
-                if (!Directory.Exists(source.Item3)) continue;
-                PathSafety.RejectReparse(source.Item3);
-                foreach (var folder in Directory.EnumerateDirectories(source.Item3))
+                if (!Directory.Exists(source.Item2)) continue;
+                PathSafety.RejectReparse(source.Item2);
+                foreach (var folder in Directory.EnumerateDirectories(source.Item2))
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    var name = Path.GetFileName(folder);
-                    var kind = source.Item1 == BackupKind.Native ? BackupKind.Native : name.StartsWith("pre-update-", StringComparison.OrdinalIgnoreCase) ? BackupKind.PreUpdate : BackupKind.Protection;
-                    if (!IsValidName(kind, name) || !IsValidBackup(folder)) continue;
-                    RejectReparsePoints(folder);
-                    var native = kind == BackupKind.Native;
-                    var timestamp = native ? name : name[^19..];
-                    var pattern = native ? "yyyy.MM.dd-HH.mm.ss" : "yyyyMMdd-HHmmss-fff";
-                    if (!DateTime.TryParseExact(timestamp, pattern, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed))
-                        continue;
-                    var capturedAt = new DateTimeOffset(parsed);
-                    var playerCount = CountPlayerSaves(folder);
-                    var bytes = Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).Sum(path =>
-                    {
-                        try { return new FileInfo(path).Length; } catch { return 0L; }
-                    });
-                    var label = kind == BackupKind.PreUpdate ? "更新前保护" : source.Item2;
-                    result.Add(new BackupEntry(kind, label, name, capturedAt, capturedAt.LocalDateTime.ToString("yyyy-MM-dd HH:mm:ss"), playerCount, bytes / (1024d * 1024d), folder)
-                    { HasManagerManifest = File.Exists(Path.Combine(folder, "manager-manifest.json")) });
+                    if (ReadEntry(folder, source.Item1 == BackupKind.Native) is { } entry) result.Add(entry);
                 }
             }
             return (IReadOnlyList<BackupEntry>)result.OrderByDescending(entry => entry.CapturedAt).ToArray();
         }, cancellationToken);
+
+    private static BackupEntry? ReadEntry(string folder, bool isNative)
+    {
+        var name = Path.GetFileName(folder);
+        var kind = isNative ? BackupKind.Native : name.StartsWith("pre-update-", StringComparison.OrdinalIgnoreCase) ? BackupKind.PreUpdate : BackupKind.Protection;
+        if (!IsValidName(kind, name) || !IsValidBackup(folder)) return null;
+        RejectReparsePoints(folder);
+        var timestamp = isNative ? name : name[^19..];
+        var pattern = isNative ? "yyyy.MM.dd-HH.mm.ss" : "yyyyMMdd-HHmmss-fff";
+        if (!DateTime.TryParseExact(timestamp, pattern, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed))
+            return null;
+        var capturedAt = new DateTimeOffset(parsed);
+        var playerCount = CountPlayerSaves(folder);
+        var bytes = Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).Sum(path =>
+        {
+            try { return new FileInfo(path).Length; } catch { return 0L; }
+        });
+        var label = kind == BackupKind.PreUpdate ? "更新前保护" : isNative ? "游戏自动备份" : "回档前保护";
+        return new BackupEntry(kind, label, name, capturedAt, capturedAt.LocalDateTime.ToString("yyyy-MM-dd HH:mm:ss"), playerCount, bytes / (1024d * 1024d), folder)
+        { HasManagerManifest = File.Exists(Path.Combine(folder, "manager-manifest.json")) };
+    }
 
     public async Task<string> RestoreAsync(SaveSlotRegistry registry, BackupEntry backup, CancellationToken cancellationToken = default)
     {
@@ -74,6 +78,8 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
         var candidate = PathSafety.RequireInside(context.ServerPaths.SaveRoot, Path.Combine(context.ServerPaths.SaveRoot, $".pal-restore-candidate-{token}"));
         var oldPayload = PathSafety.RequireInside(context.ServerPaths.SaveRoot, Path.Combine(context.ServerPaths.SaveRoot, $".pal-restore-old-{token}"));
         var failedPayload = PathSafety.RequireInside(context.ServerPaths.SaveRoot, Path.Combine(context.ServerPaths.SaveRoot, $".pal-restore-failed-{token}"));
+        Dictionary<string, string>? changedOriginal = null;
+        var protectedHashes = PayloadHashes(protectionPath);
         var movedOriginal = new List<string>();
         var installed = new List<string>();
         var journal = new OperationJournalService(context, files);
@@ -102,6 +108,13 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
                 movedOriginal.Add(name);
                 checkpoint?.Invoke(BackupCheckpoint.DuringRestore, name);
             }
+            RejectReparsePoints(oldPayload);
+            var stagedHashes = PayloadHashes(oldPayload);
+            if (!HashMapsEqual(stagedHashes, protectedHashes))
+            {
+                changedOriginal = stagedHashes;
+                throw new InvalidOperationException("快照完成后原世界已变化，已取消回档。");
+            }
             await journal.WriteAsync(operation, "OriginalStaged", cancellationToken);
             foreach (var item in Directory.EnumerateFileSystemEntries(candidate).ToArray())
             {
@@ -128,8 +141,10 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
                         MoveItem(Path.Combine(worldPath, name), Path.Combine(failedPayload, name));
                 foreach (var name in movedOriginal)
                     MoveItem(Path.Combine(oldPayload, name), Path.Combine(worldPath, name));
-                VerifyPayload(protectionPath, worldPath);
-                if (backup.RestoreWorldSettings)
+                if (changedOriginal is null) VerifyPayload(protectionPath, worldPath);
+                else if (!HashMapsEqual(changedOriginal, PayloadHashes(worldPath)))
+                    throw new IOException("恢复暂存世界时文件再次发生变化。");
+                if (backup.RestoreWorldSettings && installed.Count > 0)
                 {
                     if (originalProfile is null) { if (File.Exists(profilePath)) File.Delete(profilePath); }
                     else await files.WriteBytesAsync(profilePath, originalProfile, keepPrevious: true, cancellationToken: CancellationToken.None);
@@ -151,7 +166,10 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
         // Cleanup is deliberately outside the rollback catch. A cleanup failure must
         // never attempt recovery from a partly deleted old-payload directory.
         Directory.Delete(candidate, true);
-        Directory.Delete(oldPayload, true);
+        RejectReparsePoints(oldPayload);
+        if (!HashMapsEqual(protectedHashes, HashDirectory(oldPayload)))
+            throw new InvalidOperationException("原世界暂存目录已变化，保留事务及目录供核查。");
+        DeleteKnownTree(oldPayload, protectedHashes.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase));
         journal.Complete();
         await MaintainAsync(registry.ActiveSlotId, protectionPath);
         await log.WriteAsync($"Save {registry.ActiveSlotId} was restored successfully. Existing WorldOption files and native backup history were preserved.", cancellationToken);
@@ -221,10 +239,11 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
         }
     }
 
-    public void ValidateDeleteWorldSnapshot(string snapshot, SaveSlot slot)
+    public DeleteWorldSnapshotManifest ValidateDeleteWorldSnapshot(string snapshot, SaveSlot slot)
     {
         var root = PathSafety.RequireInside(context.StatePaths.WorldBackupRoot(slot.WorldGuid), snapshot);
         var path = Path.Combine(root, "manager-delete-manifest.json");
+        RejectReparsePoints(root);
         var manifest = JsonSerializer.Deserialize(File.ReadAllBytes(path), ManagerJson.Default.DeleteWorldSnapshotManifest)
             ?? throw new InvalidOperationException("删除保护快照清单为空。");
         if (manifest.SlotId != slot.Id || !string.Equals(manifest.WorldUid, slot.WorldGuid, StringComparison.OrdinalIgnoreCase) ||
@@ -232,6 +251,7 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
             throw new InvalidOperationException("删除保护快照与所选存档身份不匹配。");
         if (!HashMapsEqual(manifest.FilesSha256, HashDeleteSnapshot(root)))
             throw new InvalidOperationException("删除保护快照清单的 SHA-256 校验失败。");
+        return manifest;
     }
 
     public void RestoreDeletedWorldData(string snapshot, SaveSlot slot, string destination)
@@ -247,13 +267,21 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
         Directory.Move(temporary, safeDestination);
     }
 
-    public bool DeletedWorldDataMatches(string snapshot, SaveSlot slot, string destination)
+    internal void RequireDeleteSourcesUnchanged(DeleteWorldSnapshotManifest snapshot, string staged)
     {
-        ValidateDeleteWorldSnapshot(snapshot, slot);
-        var safeDestination = PathSafety.RequireInside(context.ServerPaths.SaveRoot, destination);
-        if (!Directory.Exists(safeDestination)) return false;
-        RejectReparsePoints(safeDestination);
-        return HashMapsEqual(HashDirectory(Path.Combine(snapshot, "parked")), HashDirectory(safeDestination));
+        RejectReparsePoints(staged);
+        if (!HashMapsEqual(snapshot.FilesSha256, HashDeleteSources(staged, DeleteMetadataPaths(snapshot.SlotId))))
+            throw new InvalidOperationException("快照完成后存档或管理数据已变化，已取消删除。");
+    }
+
+    internal static HashSet<string> VerifyStagedWorld(DeleteWorldSnapshotManifest snapshot, string staged, bool partial = false)
+    {
+        RejectReparsePoints(staged);
+        var actual = HashDirectory(staged);
+        if ((!partial && snapshot.FilesSha256.Keys.Count(k => k.StartsWith("parked/", StringComparison.Ordinal)) != actual.Count) ||
+            actual.Any(item => !snapshot.FilesSha256.TryGetValue("parked/" + item.Key, out var hash) || hash != item.Value))
+            throw new InvalidOperationException("暂存世界内容发生变化，已停止清理。");
+        return actual.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
     }
 
     private string[] DeleteMetadataPaths(int slotId)
@@ -325,7 +353,7 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
         checkpoint?.Invoke(BackupCheckpoint.AfterCopyBeforeVerify, incomplete);
         VerifyPayload(worldPath, incomplete);
         await CreateManifestAsync(registry, slotId, worldPath, type, buildId, incomplete, cancellationToken);
-        ValidateSnapshotManifest(incomplete, registry, slotId, required: true);
+        ValidateSnapshotManifest(incomplete, slotId, slots.GetSlot(registry, slotId).WorldGuid, required: true);
         checkpoint?.Invoke(BackupCheckpoint.BeforePublish, incomplete);
         MoveItem(incomplete, final); // same Manager-state volume; publish only after verification
         return final;
@@ -352,7 +380,7 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
             throw new InvalidOperationException("快照文件数量或 SHA-256 校验不匹配；原存档未被替换。");
     }
 
-    private SnapshotManifest? ValidateSnapshotManifest(string path, SaveSlotRegistry registry, int slotId, bool required)
+    private static SnapshotManifest? ValidateSnapshotManifest(string path, int slotId, string uid, bool required)
     {
         var manifestPath = Path.Combine(path, "manager-manifest.json");
         if (!File.Exists(manifestPath))
@@ -362,8 +390,7 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
         }
         var manifest = JsonSerializer.Deserialize(File.ReadAllBytes(manifestPath), ManagerJson.Default.SnapshotManifest)
             ?? throw new InvalidOperationException("管理器备份清单为空。");
-        var slot = slots.GetSlot(registry, slotId);
-        if (manifest.SlotId != slot.Id || !string.Equals(manifest.WorldUid, slot.WorldGuid, StringComparison.OrdinalIgnoreCase))
+        if (manifest.SlotId != slotId || !string.Equals(manifest.WorldUid, uid, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("备份清单与当前存档不匹配。");
         if (manifest.WorldSettingsProfile is null ||
             !string.Equals(Convert.ToHexString(SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(manifest.WorldSettingsProfile, ManagerJson.Default.WorldSettingsProfile))),
@@ -424,7 +451,7 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
         var worldPath = GetActiveWorldPath(registry);
         var sourcePath = ValidateSource(worldPath, slot.WorldGuid, backup);
         RejectReparsePoints(sourcePath);
-        var manifest = ValidateSnapshotManifest(sourcePath, registry, slot.Id, required: backup.Kind != BackupKind.Native);
+        var manifest = ValidateSnapshotManifest(sourcePath, slot.Id, slot.WorldGuid, required: backup.Kind != BackupKind.Native);
         // Game backups and older manifests have no saved hashes to compare, but
         // verify that their payload can be read before stopping the server.
         if (manifest?.PayloadSha256 is null)

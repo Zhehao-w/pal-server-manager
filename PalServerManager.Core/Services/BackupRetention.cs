@@ -14,7 +14,7 @@ public sealed record BackupRetention(bool Enabled = true, int Updates = 3, int R
     public List<StoredBackup> Plan(IEnumerable<StoredBackup> items, DateTimeOffset now)
     {
         Validate();
-        return items.Where(x => x.Entry.Kind is BackupKind.PreUpdate or BackupKind.Protection)
+        return items.Where(x => x.ArchivedUid is null && x.Entry.Kind is (BackupKind.PreUpdate or BackupKind.Protection))
             .GroupBy(x => (x.SlotId, x.Entry.Kind))
             .SelectMany(group => group.OrderByDescending(x => x.Entry.CapturedAt)
                 .Where((item, index) => index > 0 && item.CanRemove &&

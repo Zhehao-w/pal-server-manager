@@ -5,7 +5,7 @@ using static HaoHaoTianTian.PalHR.Services.FileTreeService;
 
 namespace HaoHaoTianTian.PalHR.Services;
 
-public sealed record StoredBackup(int SlotId, string Tag, BackupEntry Entry, bool CanRemove);
+public sealed record StoredBackup(int SlotId, string Tag, BackupEntry Entry, bool CanRemove, string? ArchivedUid = null);
 
 public sealed partial class BackupService
 {
@@ -54,6 +54,16 @@ public sealed partial class BackupService
             if (!Guid.TryParseExact(uid, "N", out _) ||
                 registry.Slots.Any(s => uid.Equals(s.WorldGuid, StringComparison.OrdinalIgnoreCase))) continue;
             PathSafety.RejectReparse(root);
+            foreach (var path in Directory.EnumerateDirectories(root))
+            {
+                if (ReadEntry(path, false) is not { HasManagerManifest: true } entry) continue;
+                SnapshotManifest? manifest;
+                try { manifest = JsonSerializer.Deserialize(File.ReadAllBytes(Path.Combine(path, "manager-manifest.json")), ManagerJson.Default.SnapshotManifest); }
+                catch (JsonException) { continue; }
+                if (manifest is null || !uid.Equals(manifest.WorldUid, StringComparison.OrdinalIgnoreCase)) continue;
+                var removable = manifest is { SchemaVersion: 1, PayloadSha256: not null, WorldOptionSha256: not null };
+                result.Add(new(manifest.SlotId, $"{manifest.ManagementTag} · 未登记 · {uid}", entry, removable, uid));
+            }
             foreach (var path in Directory.EnumerateDirectories(root, "before-delete-*"))
             {
                 var name = Path.GetFileName(path);
@@ -94,7 +104,34 @@ public sealed partial class BackupService
     {
         RequireCleanupAllowed();
         var verified = new List<(string Path, HashSet<string> Files)>();
-        foreach (var group in selected.GroupBy(x => (x.SlotId, x.Entry.Kind)))
+        (string Path, HashSet<string> Files) Check(BackupEntry entry, int slotId, string uid)
+        {
+            var path = ValidateSource("", uid, entry);
+            RejectReparsePoints(path);
+            var manifest = ValidateSnapshotManifest(path, slotId, uid, true)!;
+            if (manifest.SchemaVersion != 1 || manifest.PayloadSha256 is null || manifest.WorldOptionSha256 is null ||
+                manifest.SnapshotType != (entry.Kind == BackupKind.PreUpdate ? "pre-update" : "before-rollback") ||
+                Walk(path).Count(x => !x.IsDirectory) != manifest.PayloadSha256.Count + manifest.WorldOptionSha256.Count + 1)
+                throw new InvalidOperationException("快照无法完整验证，已取消清理。");
+            return (path, manifest.PayloadSha256.Keys.Concat(manifest.WorldOptionSha256.Keys)
+                .Append("manager-manifest.json").ToHashSet(StringComparer.OrdinalIgnoreCase));
+        }
+
+        var archived = selected.Where(x => x.ArchivedUid is not null).ToArray();
+        if (archived.Length > 0)
+        {
+            if (automatic) throw new InvalidOperationException("未登记世界的历史快照只能手动清理。");
+            await Task.Run(() =>
+            {
+                var current = DeletedCopies(registry).ToHashSet();
+                foreach (var item in archived)
+                {
+                    if (!item.CanRemove || !current.Contains(item)) throw new InvalidOperationException("历史快照已变化，请重新选择。");
+                    verified.Add(Check(item.Entry, item.SlotId, item.ArchivedUid!));
+                }
+            });
+        }
+        foreach (var group in selected.Where(x => x.ArchivedUid is null).GroupBy(x => (x.SlotId, x.Entry.Kind)))
         {
             if (group.Key.Kind == BackupKind.DeletedWorld && !automatic)
             {
@@ -130,21 +167,8 @@ public sealed partial class BackupService
                 var newest = Directory.EnumerateDirectories(root).Select(Path.GetFileName)
                     .Where(name => IsValidName(latest.Kind, name!)).Max(StringComparer.Ordinal);
                 if (newest != latest.Name) throw new InvalidOperationException("最新快照不完整，已保留旧快照。");
-                Check(latest);
-                foreach (var item in group) verified.Add(Check(item.Entry));
-
-                (string Path, HashSet<string> Files) Check(BackupEntry entry)
-                {
-                    var path = ValidateSource("", slot.WorldGuid, entry);
-                    RejectReparsePoints(path);
-                    var manifest = ValidateSnapshotManifest(path, registry, slot.Id, true)!;
-                    if (manifest.SchemaVersion != 1 || manifest.PayloadSha256 is null || manifest.WorldOptionSha256 is null ||
-                        manifest.SnapshotType != (entry.Kind == BackupKind.PreUpdate ? "pre-update" : "before-rollback") ||
-                        Walk(path).Count(x => !x.IsDirectory) != manifest.PayloadSha256.Count + manifest.WorldOptionSha256.Count + 1)
-                        throw new InvalidOperationException("快照无法完整验证，已取消清理。");
-                    return (path, manifest.PayloadSha256.Keys.Concat(manifest.WorldOptionSha256.Keys)
-                        .Append("manager-manifest.json").ToHashSet(StringComparer.OrdinalIgnoreCase));
-                }
+                Check(latest, slot.Id, slot.WorldGuid);
+                foreach (var item in group) verified.Add(Check(item.Entry, slot.Id, slot.WorldGuid));
             });
         }
         await Task.Run(async () =>
@@ -152,14 +176,7 @@ public sealed partial class BackupService
             foreach (var (path, known) in verified)
             {
                 RequireCleanupAllowed();
-                // Never recursively delete files that appeared after validation.
-                var tree = Walk(path).ToList();
-                var payload = tree.Where(x => !x.IsDirectory).Select(x => x.Path).ToList();
-                if (!known.SetEquals(payload.Select(file => Path.GetRelativePath(path, file).Replace('\\', '/'))))
-                    throw new InvalidOperationException("快照内容已变化，已停止清理。");
-                foreach (var file in payload) File.Delete(file);
-                foreach (var folder in tree.Where(x => x.IsDirectory).Reverse()) Directory.Delete(folder.Path);
-                Directory.Delete(path);
+                DeleteKnownTree(path, known);
                 await log.WriteAsync($"Removed snapshot (automatic={automatic}): {path}");
             }
         });
@@ -183,7 +200,7 @@ public sealed partial class BackupService
             try
             {
                 RejectReparsePoints(path);
-                manifest = ValidateSnapshotManifest(path, registry, slotId, true);
+                manifest = ValidateSnapshotManifest(path, slotId, slot.WorldGuid, true);
             }
             catch (Exception ex) when (ex is JsonException or IOException or InvalidOperationException) { return null; }
             if (manifest?.PayloadSha256 is null || manifest.WorldOptionSha256 is null ||

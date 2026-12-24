@@ -187,7 +187,7 @@ public sealed partial class MainWindow : Window
     {
         if (ViewModel.IsBusy) return false;
         ViewModel.IsBusy = true;
-        try { await show(); return true; }
+        try { await ViewModel.FlushSettingsAsync(); await show(); return true; }
         catch (Exception error) { ViewModel.ShowError($"无法完成设置：{error.Message}"); return false; }
         finally { ViewModel.IsBusy = false; }
     }

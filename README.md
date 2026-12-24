@@ -33,7 +33,7 @@ PalServerManager is an unofficial WinUI 3 desktop utility for people who run a l
 
 ## Download
 
-Download [**PalServerManager.exe**](https://github.com/Zhehao-w/pal-server-manager/releases/latest/download/PalServerManager.exe) for Windows x64 and save it in a dedicated writable folder separate from PalServer. See the [v3.0.0 upgrade notes in Chinese](docs/v3.0.0.md).
+Download [**PalServerManager.exe**](https://github.com/Zhehao-w/pal-server-manager/releases/latest/download/PalServerManager.exe) for Windows x64 and save it in a dedicated writable folder separate from PalServer. See the [v3.0.1 changes and v2.5.0 upgrade guide in Chinese](docs/v3.0.1.md).
 
 The v3.0.0 executable is about **38 MiB** and includes .NET 10 and the Windows App SDK. The first launch extracts runtime files to a per-user cache. Portable data stays in `Data\` beside the EXE. Open **管理设置 → 关于与许可** for the embedded license and asset notices.
 
@@ -42,6 +42,13 @@ To verify the download, compare the PowerShell output below with `SHA256SUMS.txt
 ```powershell
 Get-FileHash .\PalServerManager.exe -Algorithm SHA256
 ```
+
+### Upgrading from v2.5.0
+
+1. Save and stop PalServer and exit the old Manager. Make independent copies of the complete `Pal\Saved` folder and `%LOCALAPPDATA%\PalServerManager`. Keep the v2.5.0 application folder until you have tested the upgrade.
+2. On the same Windows account, run the new EXE in a fresh writable folder outside PalServer. The Manager detects the existing AppData registration. If prompted, choose the original AppData copy. If the world list is empty or unexpected, stop and check the data location before attaching or importing anything.
+3. Verify the server path, active UID, parked worlds and settings. Check launch configuration, then test joining, saving and restarting. Review **管理设置 → 备份空间** because automatic retention is enabled by default.
+4. Optionally [move to portable data](#data-location-and-moving-to-another-pc) after verification. Treat SteamCMD migration as a separate step. Swapping back to the old EXE alone does not undo changes to settings or saves.
 
 ### Upgrading from v2.8 or v2.9
 
@@ -87,6 +94,12 @@ The **检查启动配置** button is available during server setup, in the world
 4. The Manager verifies the local TCP listener belongs to the selected installation before sending REST credentials to `127.0.0.1`. If the world UID does not match, check the active world, REST port and running process before retrying. Do not forward or expose the REST port to the internet. The check never modifies firewall settings or displays the password.
 
 See Pocketpair’s [dedicated server settings](https://docs.palworldgame.com/settings-and-operation/configuration/) for background.
+
+## Changes in 3.0.1
+
+- Deletion and rollback recheck staged world files before destructive changes. Force stop targets verified processes individually.
+- Startup checks flag invalid launch arguments and unfinished SteamCMD updates. Pending Manager settings are saved before exit.
+- **备份空间** now lists historical snapshots of unregistered worlds. These are excluded from automatic and rule-based cleanup. Use **删除所选** only after checking the UID and confirming that you no longer need the files.
 
 ## What's new in 3.0.0
 

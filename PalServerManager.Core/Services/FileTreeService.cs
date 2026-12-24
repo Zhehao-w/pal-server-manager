@@ -36,6 +36,19 @@ internal static class FileTreeService
         expected.Count == actual.Count && expected.All(pair => actual.TryGetValue(pair.Key, out var hash) &&
             string.Equals(hash, pair.Value, StringComparison.OrdinalIgnoreCase));
 
+    // Delete only inventoried files. Non-recursive directory removal leaves late arrivals intact.
+    internal static void DeleteKnownTree(string root, IReadOnlySet<string> known)
+    {
+        var tree = Walk(root).ToList();
+        var files = tree.Where(x => !x.IsDirectory).Select(x => x.Path).ToList();
+        if (files.Count != known.Count ||
+            files.Any(file => !known.Contains(Path.GetRelativePath(root, file).Replace('\\', '/'))))
+            throw new InvalidOperationException("目录内容已变化，已停止清理。");
+        foreach (var file in files) File.Delete(file);
+        foreach (var folder in tree.Where(x => x.IsDirectory).Reverse()) Directory.Delete(folder.Path);
+        Directory.Delete(root);
+    }
+
     internal static void Copy(string source, string destination, CancellationToken ct, Action<string>? copied = null, bool overwrite = false)
     {
         PathSafety.RejectReparse(source);

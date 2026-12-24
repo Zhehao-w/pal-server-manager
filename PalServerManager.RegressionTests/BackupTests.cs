@@ -282,6 +282,18 @@ internal static partial class RegressionCases
 
     internal static async Task RestoreFailureAsync()
     {
+        await InTempAsync(async root =>
+        {
+            var f = await CreateRestoreFixtureAsync(root);
+            var late = Path.Combine(f.World, "late.sav");
+            var backup = FaultyBackup(f, (step, _) =>
+            {
+                if (step == BackupCheckpoint.BeforeActiveReplace) File.WriteAllText(late, "late");
+            });
+            await ThrowsAsync<InvalidOperationException>(() => backup.RestoreAsync(f.Registry, f.Native));
+            Equal("late", File.ReadAllText(late));
+            Equal("live", File.ReadAllText(Path.Combine(f.World, "Level.sav")));
+        });
         foreach (var fault in new[] { BackupCheckpoint.BeforeActiveReplace, BackupCheckpoint.DuringRestore })
         {
             await InTempAsync(async root =>

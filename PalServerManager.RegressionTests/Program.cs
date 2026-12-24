@@ -10,6 +10,7 @@ var tests = new (string Name, Func<Task> Run)[]
     ("idle shutdown freshness, priority and retry", ShutdownTimingAsync),
     ("create-world rollback authority", CreateWorldRollbackRestoresBothAuthoritiesAsync),
     ("roster snapshot and shutdown persistence", PlayerRosterSnapshotAndShutdownPersistenceAsync),
+    ("flush latest manager settings before exit", FlushManagerSettingsAsync),
     ("world-setting ranges", () => { WorldSettingRangesAreEnforced(); return Task.CompletedTask; }),
     ("active rename collision", ActiveRenameCollisionIsRejectedAsync),
     ("journal completion authority", JournalCompletionRemovesAuthorityLastAsync),

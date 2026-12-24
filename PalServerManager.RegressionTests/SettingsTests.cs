@@ -4,6 +4,22 @@ using HaoHaoTianTian.PalHR.Services;
 
 internal static partial class RegressionCases
 {
+    internal static Task FlushManagerSettingsAsync() => InTempAsync(async root =>
+    {
+        var env = CreateEnvironment(root);
+        var settings = new SettingsService(env.Context, env.Files);
+        await settings.FlushAsync();
+        True(!File.Exists(env.Context.StatePaths.ManagerSettingsPath), "initialization wrote defaults");
+        settings.Stage(new ManagerSettings { IdleShutdownMinutes = 11 });
+        var first = settings.FlushAsync();
+        settings.Stage(new ManagerSettings { IdleShutdownMinutes = 21 });
+        settings.Stage(new ManagerSettings { IdleShutdownMinutes = 31, ExitAfterStop = true, IdleShutdownEnabled = false });
+        await Task.WhenAll(first, settings.FlushAsync());
+        var saved = await settings.LoadAsync();
+        Equal(31, saved.IdleShutdownMinutes);
+        True(saved.ExitAfterStop && !saved.IdleShutdownEnabled, "lost settings on immediate close");
+    });
+
     internal static Task WorldOptionAsync() => InTempAsync(async root =>
     {
         var env = CreateEnvironment(root); var uid = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";

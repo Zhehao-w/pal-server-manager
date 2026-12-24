@@ -95,7 +95,7 @@ internal static class ServerConfigurationDialog
             panel.Children.Add(feedback);
         }
         return new ContentDialog { XamlRoot = root, Title = check.Passed ? "配置检查通过" : "启动配置需要处理",
-            PrimaryButtonText = editable && check.CanRepair ? (check.Passed ? "修改 REST" : "快速修复") : "",
+            PrimaryButtonText = editable && check.CanRepair ? (check.Passed ? "修改 REST" : "快速修复 REST") : "",
             SecondaryButtonText = "重新检查",
             Content = new ScrollViewer { MaxHeight = 450, Content = panel, VerticalScrollBarVisibility = ScrollBarVisibility.Auto },
             CloseButtonText = "关闭", DefaultButton = ContentDialogButton.Close };

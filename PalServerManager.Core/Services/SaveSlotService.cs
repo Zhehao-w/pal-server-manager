@@ -24,10 +24,12 @@ public sealed partial class SaveSlotService(PalContext context, ServerProcessSer
         }
     }
 
-    public async Task SaveAsync(SaveSlotRegistry registry, CancellationToken cancellationToken = default)
+    public async Task SaveAsync(SaveSlotRegistry registry, CancellationToken cancellationToken = default, Action? beforeCommit = null)
     {
         ValidateRegistry(registry);
-        await files.WriteJsonAsync(context.StatePaths.RegistryPath, registry, keepPrevious: true, cancellationToken: cancellationToken);
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(registry, ManagerJson.Default.SaveSlotRegistry);
+        await files.WriteBytesAsync(context.StatePaths.RegistryPath, bytes, keepPrevious: true,
+            cancellationToken: cancellationToken, beforeCommit: beforeCommit);
     }
 
     public async Task<IReadOnlyList<SaveSlotDisplay>> GetDisplaysAsync(SaveSlotRegistry registry, CancellationToken cancellationToken = default)

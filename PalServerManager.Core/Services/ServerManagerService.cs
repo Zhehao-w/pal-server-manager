@@ -20,6 +20,11 @@ public sealed class ServerManagerService(
         var check = await ServerConfigurationService.InspectAsync(context.ServerPaths, ct);
         try
         {
+            try { SteamSavedMigrationService.RequirePreviousStopped(context); }
+            catch (InvalidOperationException error)
+            {
+                check = check with { Revision = null, Issues = [.. check.Issues, error.Message] };
+            }
             var registry = await slots.LoadAsync(ct);
             var audit = await identity.AuditAsync(registry, cancellationToken: ct);
             ct.ThrowIfCancellationRequested();

@@ -5,6 +5,26 @@ namespace HaoHaoTianTian.PalHR.Services;
 
 public sealed class SettingsService(PalContext context, SafeFileService files)
 {
+    private readonly SemaphoreSlim _writer = new(1, 1);
+    private ManagerSettings? _pending;
+
+    public void Stage(ManagerSettings settings) => Volatile.Write(ref _pending, settings);
+
+    // A write may still be in flight when the UI changes again or the window closes.
+    public async Task FlushAsync(CancellationToken ct = default)
+    {
+        await _writer.WaitAsync(ct);
+        try
+        {
+            while (Volatile.Read(ref _pending) is { } latest)
+            {
+                await SaveAsync(latest, ct);
+                Interlocked.CompareExchange(ref _pending, null, latest);
+            }
+        }
+        finally { _writer.Release(); }
+    }
+
     public async Task<ManagerSettings> LoadAsync(CancellationToken cancellationToken = default)
     {
         if (!File.Exists(context.StatePaths.ManagerSettingsPath)) return new ManagerSettings();

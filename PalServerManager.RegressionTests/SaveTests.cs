@@ -142,8 +142,9 @@ internal static partial class RegressionCases
         {
             var fixture = await CreateDeleteFixtureAsync(root);
             var beforeActive = await File.ReadAllBytesAsync(Path.Combine(fixture.Env.Context.ServerPaths.ActivePath, fixture.ActiveUid, "Level.sav"));
+            var history = await fixture.Env.Backups.CreatePreUpdateSnapshotAsync(await fixture.Env.Slots.LoadAsync(), 1, "old");
             var service = CreateDeletion(fixture);
-            var snapshot = await service.DeleteAsync(1);
+            var snapshot = await service.DeleteAsync(1, fixture.ParkedUid);
             True(Directory.Exists(snapshot), "protective snapshot missing");
             True(File.Exists(Path.Combine(snapshot, "manager-delete-manifest.json")), "snapshot manifest missing");
             True(File.Exists(Path.Combine(snapshot, "parked", fixture.ParkedUid, "backup", "world", "native.sav")), "built-in backup omitted from delete snapshot");
@@ -164,6 +165,10 @@ internal static partial class RegressionCases
             var storage = fixture.Env.Backups;
             var copy = (await storage.StorageAsync()).Single(x => x.Entry.Kind == BackupKind.DeletedWorld);
             Equal(snapshot, copy.Entry.Path);
+            var archived = (await storage.StorageAsync()).Single(x => x.Entry.Path == history.Path);
+            Equal(0, new BackupRetention().Plan([archived, copy], DateTimeOffset.Now.AddYears(1)).Count);
+            await storage.RemoveBatchAsync([archived]);
+            True(!Directory.Exists(history.Path) && Directory.Exists(snapshot), "wrong archive removed");
             Equal(0, new BackupRetention().Plan([copy], DateTimeOffset.Now.AddYears(1)).Count);
             var unexpected = Path.Combine(snapshot, "unrelated.txt");
             await File.WriteAllTextAsync(unexpected, "preserve");
@@ -182,7 +187,7 @@ internal static partial class RegressionCases
             var registry = await fixture.Env.Slots.LoadAsync();
             registry.Slots.Single(slot => slot.Id == 1).ParkedFolder = "legitimate-older-folder";
             await fixture.Env.Slots.SaveAsync(registry);
-            var snapshot = await CreateDeletion(fixture).DeleteAsync(1);
+            var snapshot = await CreateDeletion(fixture).DeleteAsync(1, fixture.ParkedUid);
             True(Directory.Exists(snapshot) && !Directory.Exists(noncanonical), "noncanonical registered world was not safely deleted");
             Equal(1, (await fixture.Env.Slots.LoadAsync()).Slots.Count);
         });
@@ -193,23 +198,23 @@ internal static partial class RegressionCases
         await InTempAsync(async root =>
         {
             var fixture = await CreateDeleteFixtureAsync(root);
-            await ThrowsAsync<InvalidOperationException>(() => CreateDeletion(fixture).DeleteAsync(0));
-            await ThrowsAsync<InvalidOperationException>(() => CreateDeletion(fixture, running: () => true).DeleteAsync(1));
+            await ThrowsAsync<InvalidOperationException>(() => CreateDeletion(fixture).DeleteAsync(0, fixture.ActiveUid));
+            await ThrowsAsync<InvalidOperationException>(() => CreateDeletion(fixture, running: () => true).DeleteAsync(1, fixture.ParkedUid));
             True(Directory.Exists(fixture.ParkedPath), "refusal changed parked world");
             await File.WriteAllTextAsync(fixture.Env.Context.StatePaths.PendingOperationPath, "{}");
-            await ThrowsAsync<InvalidOperationException>(() => CreateDeletion(fixture).DeleteAsync(1));
+            await ThrowsAsync<InvalidOperationException>(() => CreateDeletion(fixture).DeleteAsync(1, fixture.ParkedUid));
             File.Delete(fixture.Env.Context.StatePaths.PendingOperationPath);
             var registry = await fixture.Env.Slots.LoadAsync();
             registry.Slots[1].WorldGuid = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC";
             await fixture.Env.Slots.SaveAsync(registry);
-            await ThrowsAsync<InvalidOperationException>(() => CreateDeletion(fixture).DeleteAsync(1));
+            await ThrowsAsync<InvalidOperationException>(() => CreateDeletion(fixture).DeleteAsync(1, fixture.ParkedUid));
             True(Directory.Exists(fixture.ParkedPath) && File.Exists(fixture.Env.Context.StatePaths.WorldProfilePath(1)), "identity refusal changed data");
         });
         await InTempAsync(async root =>
         {
             var fixture = await CreateDeleteFixtureAsync(root);
             var blockedBackup = CreateDeleteBackup(fixture, capacityProbe: (_, _) => false);
-            await ThrowsAsync<IOException>(() => CreateDeletion(fixture, blockedBackup).DeleteAsync(1));
+            await ThrowsAsync<IOException>(() => CreateDeletion(fixture, blockedBackup).DeleteAsync(1, fixture.ParkedUid));
             True(Directory.Exists(fixture.ParkedPath), "snapshot failure changed world");
             Equal(2, (await fixture.Env.Slots.LoadAsync()).Slots.Count);
             True(!File.Exists(fixture.Env.Context.StatePaths.PendingOperationPath), "snapshot failure created journal");
@@ -218,13 +223,56 @@ internal static partial class RegressionCases
 
     internal static async Task DeleteWorldFailureAsync()
     {
+        foreach (var change in new[] { "file", "registry", "identity", "staged" })
+            await InTempAsync(async root =>
+            {
+                var f = await CreateDeleteFixtureAsync(root);
+                var late = Path.Combine(f.ParkedPath, f.ParkedUid, "late.sav");
+                var registry = await f.Env.Slots.LoadAsync();
+                var service = CreateDeletion(f, checkpoint: step =>
+                {
+                    if (step == DeleteWorldCheckpoint.SnapshotCreated)
+                    {
+                        if (change == "file") File.WriteAllText(late, "late");
+                        if (change == "registry")
+                        {
+                            registry.Slots.Single(x => x.Id == 0).Tag = "changed";
+                            f.Env.Slots.SaveAsync(registry).GetAwaiter().GetResult();
+                        }
+                    }
+                    if (step == DeleteWorldCheckpoint.BeforePurge && change == "staged")
+                    {
+                        var stage = Directory.GetDirectories(f.Env.Context.ServerPaths.SaveRoot, ".pal-delete-*").Single();
+                        File.WriteAllText(Path.Combine(stage, f.ParkedUid, "late.sav"), "late");
+                    }
+                });
+                await ThrowsAsync<InvalidOperationException>(() => service.DeleteAsync(1, change == "identity" ? f.ActiveUid : f.ParkedUid));
+                await AssertDeleteRolledBackAsync(f);
+                if (change is "file" or "staged") Equal("late", File.ReadAllText(late));
+                if (change == "registry") Equal("changed", (await f.Env.Slots.LoadAsync()).Slots.Single(x => x.Id == 0).Tag);
+            });
+        await InTempAsync(async root =>
+        {
+            var f = await CreateDeleteFixtureAsync(root);
+            var service = CreateDeletion(f, checkpoint: step =>
+            {
+                if (step != DeleteWorldCheckpoint.MetadataUpdated) return;
+                var updated = f.Env.Slots.LoadAsync().GetAwaiter().GetResult();
+                updated.Slots.Single().Tag = "later-edit";
+                f.Env.Slots.SaveAsync(updated).GetAwaiter().GetResult();
+            });
+            await ThrowsAsync<AggregateException>(() => service.DeleteAsync(1, f.ParkedUid));
+            Equal("later-edit", (await f.Env.Slots.LoadAsync()).Slots.Single().Tag);
+            True(Directory.Exists(f.ParkedPath) && File.Exists(f.Env.Context.StatePaths.PendingOperationPath),
+                "concurrent registry edit must retain world and journal");
+        });
         foreach (var failure in new[] { DeleteWorldCheckpoint.WorldStaged, DeleteWorldCheckpoint.MetadataUpdated, DeleteWorldCheckpoint.BeforePurge })
         {
             await InTempAsync(async root =>
             {
                 var fixture = await CreateDeleteFixtureAsync(root);
                 var service = CreateDeletion(fixture, checkpoint: point => { if (point == failure) throw new IOException("synthetic transaction failure"); });
-                await ThrowsAsync<IOException>(() => service.DeleteAsync(1));
+                await ThrowsAsync<IOException>(() => service.DeleteAsync(1, fixture.ParkedUid));
                 await AssertDeleteRolledBackAsync(fixture);
                 True(Directory.EnumerateDirectories(fixture.Env.Context.StatePaths.WorldBackupRoot(fixture.ParkedUid), "before-delete-*").Any(), "recovery snapshot lost on failed transaction");
             });
@@ -237,8 +285,21 @@ internal static partial class RegressionCases
                 File.Delete(Path.Combine(path, fixture.ParkedUid, "Level.sav"));
                 throw new IOException("synthetic partial purge");
             });
-            await ThrowsAsync<IOException>(() => service.DeleteAsync(1));
+            await ThrowsAsync<IOException>(() => service.DeleteAsync(1, fixture.ParkedUid));
             await AssertDeleteRolledBackAsync(fixture);
+        });
+        await InTempAsync(async root =>
+        {
+            var fixture = await CreateDeleteFixtureAsync(root);
+            var service = CreateDeletion(fixture, purge: path =>
+            {
+                File.WriteAllText(Path.Combine(path, "late.sav"), "late");
+                throw new IOException("late write during purge");
+            });
+            await ThrowsAsync<AggregateException>(() => service.DeleteAsync(1, fixture.ParkedUid));
+            var stage = Directory.GetDirectories(fixture.Env.Context.ServerPaths.SaveRoot, ".pal-delete-*").Single();
+            Equal("late", File.ReadAllText(Path.Combine(stage, "late.sav")));
+            True(File.Exists(fixture.Env.Context.StatePaths.PendingOperationPath), "ambiguous purge lost journal");
         });
         await InTempAsync(async root =>
         {
@@ -249,7 +310,7 @@ internal static partial class RegressionCases
                 File.WriteAllText(Path.Combine(fixture.ParkedPath, "foreign.txt"), "not the registered world");
                 throw new IOException("synthetic ambiguous path");
             });
-            await ThrowsAsync<AggregateException>(() => service.DeleteAsync(1));
+            await ThrowsAsync<AggregateException>(() => service.DeleteAsync(1, fixture.ParkedUid));
             True(File.Exists(Path.Combine(fixture.ParkedPath, "foreign.txt")), "ambiguous external data was removed");
             True(Directory.EnumerateDirectories(fixture.Env.Context.ServerPaths.SaveRoot, ".pal-delete-*").Any(), "staged original was removed despite ambiguity");
             True(File.Exists(fixture.Env.Context.StatePaths.PendingOperationPath), "ambiguous recovery lost transaction authority");

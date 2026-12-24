@@ -71,7 +71,7 @@ internal static partial class SteamServerDialogs
                 dialog.IsPrimaryButtonEnabled = selected.Count > 0 && selected.All(x => x.CanRemove);
                 open.Content = selected.Count == 1 ? "打开所选目录" : "打开管理器备份目录";
                 open.IsEnabled = selected.Count == 1 || Directory.Exists(service.BackupRoot);
-                summary.Text = selected.Count == 0 ? $"共 {list.Items.Count} 份 · 游戏备份及每类最新快照受保护" :
+                summary.Text = selected.Count == 0 ? $"共 {list.Items.Count} 份 · 游戏备份及已登记世界每类最新快照受保护" :
                     $"已选 {Size(selected)}" + (dialog.IsPrimaryButtonEnabled ? "" : " · 包含受保护项目");
             }
             void Refresh()
@@ -83,7 +83,7 @@ internal static partial class SteamServerDialogs
                     list.Items.Add(new ListViewItem { Tag = item, Content = Line($"{item.Tag} · {item.Entry.DisplayText}" + (item.CanRemove ? "" : " · 受保护")) });
                 planned = policy.Plan(visible, DateTimeOffset.Now);
                 dialog.IsSecondaryButtonEnabled = select.IsEnabled = planned.Count > 0;
-                estimate.Text = $"当前列表 {Size(visible)}\n按已保存规则可清理 {Size(planned)}，不含已删除世界的恢复副本。";
+                estimate.Text = $"当前列表 {Size(visible)}\n按已保存规则可清理 {Size(planned)}，不含未登记世界的历史快照及删除恢复副本。";
                 Update();
             }
             world.SelectionChanged += (_, _) => Refresh();
@@ -118,8 +118,8 @@ internal static partial class SteamServerDialogs
             if (batch.Count == 0) continue;
             var detail = string.Join("\n", batch.GroupBy(x => (x.Tag, x.Entry.KindLabel))
                 .Select(g => $"{g.Key.Tag} · {g.Key.KindLabel} · {g.Count()} 份"));
-            var risk = batch.Any(x => x.Entry.Kind == BackupKind.DeletedWorld)
-                ? "\n包含已删除世界的恢复副本，可能永久失去该世界的最后一份存档。" : "";
+            var risk = batch.Any(x => x.ArchivedUid is not null || x.Entry.Kind == BackupKind.DeletedWorld)
+                ? "\n包含未登记世界的历史快照或删除恢复副本，可能永久失去该世界的最后一份存档。" : "";
             if (!await ManagerDialogs.ConfirmAsync(root, "永久删除备份", $"{detail}\n\n预计释放 {Size(batch)}。删除后无法恢复。{risk}")) continue;
             try
             {

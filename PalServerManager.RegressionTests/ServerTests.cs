@@ -68,6 +68,9 @@ internal static partial class RegressionCases
 
     internal static async Task RecoveryOwnershipAsync()
     {
+        var paths = new ServerPaths(Path.GetFullPath("synthetic-server"));
+        True(ServerProcessService.IsServerExecutable(paths, paths.ShippingCmdExe), "shipping executable excluded");
+        True(!ServerProcessService.IsServerExecutable(paths, Path.Combine(paths.ServerRoot, "other", "PalServer.exe")), "unrelated executable accepted");
         var stopped = new ServerProcessSnapshot(false, [], 0, 0, null);
         var unrelated = new ServerProcessSnapshot(true, [int.MaxValue], 0, 0, null);
         True(ServerProcessService.GetRecoveryRoot(stopped, null) is null, "unexpected recovery target");
@@ -175,6 +178,16 @@ internal static partial class RegressionCases
         await File.WriteAllTextAsync(paths.SettingsPath, WorldSection + $$"""OptionSettings=(RESTAPIEnabled=True,AdminPassword="{{secret}}")""");
         var ready = await manager.CheckStartupConfigurationAsync();
         True(ready.Passed, "valid configuration did not pass");
+        var options = Path.Combine(paths.ServerRoot, ".pal-manager-launch.txt");
+        await File.WriteAllTextAsync(options, "-port=0");
+        True(!(await manager.CheckStartupConfigurationAsync()).Passed, "invalid launch arguments passed GUI check");
+        True(!(await ServerConfigurationService.InspectSetupAsync(paths)).Passed, "setup ignored invalid arguments");
+        await ThrowsAsync<InvalidOperationException>(() => ServerConfigurationService.RequireLaunchConfigurationAsync(paths, default));
+        File.Delete(options);
+        var pending = Path.Combine(paths.ServerRoot, ".pal-manager-steamcmd.pending");
+        File.WriteAllText(pending, "pending");
+        True(!(await manager.CheckStartupConfigurationAsync()).Passed, "pending update passed GUI check");
+        File.Delete(pending);
         Equal(8212, ready.RestPort!.Value);
         True(ready.ConnectionStatus.Contains("尚未验证", StringComparison.Ordinal), "static check implied a live connection");
         var handler = new SyntheticRest { Payload = $$"""{"worldguid":"{{fixture.Registry.Slots[0].WorldGuid}}"}""" };

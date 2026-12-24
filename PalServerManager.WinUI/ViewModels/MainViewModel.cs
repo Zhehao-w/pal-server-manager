@@ -38,6 +38,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private bool _initializingSettings;
     private bool _settingsReady;
     private bool _initialized;
+    private int _lastIdleMinutes = 15;
     private long _settingsWriteRevision;
 
     public MainViewModel(
@@ -161,7 +162,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty] public partial bool ExitAfterStop { get; set; }
     partial void OnExitAfterStopChanged(bool value)
     {
-        if (_settingsReady && !_initializingSettings) _ = PersistSettingsAsync();
+        QueueSettings();
     }
 
     public IReadOnlyList<SaveSlot> Worlds => _registry?.Slots ?? [];
@@ -239,7 +240,11 @@ public partial class MainViewModel : ObservableObject, IDisposable
         if (!CanOperate || !await Confirm(action, $"当前世界：{ActiveSave} · 在线 {PlayerCount}\n\n{warning}")) return;
         ClearSchedule();
         if (await RunOperationAsync(action, stop) && ExitAfterStop)
+        {
+            try { await FlushSettingsAsync(); }
+            catch (Exception error) { ShowError($"关服成功，管理设置保存失败，未退出：{error.Message}"); return; }
             RequestClose?.Invoke(this, EventArgs.Empty);
+        }
     }
 
     [RelayCommand]
@@ -342,6 +347,11 @@ public partial class MainViewModel : ObservableObject, IDisposable
         IsBusy = true;
         try
         {
+            try { await FlushSettingsAsync(); }
+            catch (Exception error)
+            {
+                if (ConfirmAsync is null || !await ConfirmAsync("管理设置保存失败", $"{error.Message}\n放弃未保存的设置并继续退出？")) return false;
+            }
             bool? running;
             try { running = (await _processes.GetSnapshotAsync(_lifetime.Token)).IsRunning; }
             catch (InvalidOperationException) { running = null; }

@@ -24,6 +24,13 @@ public static class ServerConfigurationService
     {
         ct.ThrowIfCancellationRequested();
         var issues = new List<string>();
+        if (SteamCmdProvider.IsUpdatePending(paths.ServerRoot))
+            issues.Add("SteamCMD 更新未完成，请先通过「服务器更新」重试。");
+        try { _ = SteamServerOptions.Read(paths); }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            issues.Add("启动参数文件不可读或参数无效，请检查「管理设置 → 启动参数」及文件权限。");
+        }
         if (!File.Exists(paths.ServerExe))
             issues.Add("找不到 PalServer.exe，请重新定位或在 Steam 验证专用服务器文件。");
 
@@ -128,7 +135,6 @@ public static class ServerConfigurationService
 
     internal static async Task RequireLaunchConfigurationAsync(ServerPaths paths, CancellationToken ct)
     {
-        _ = SteamServerOptions.Read(paths);
         var check = await InspectAsync(paths, ct);
         if (!check.Passed)
             throw new InvalidOperationException($"启动配置检查未通过，未启动服务器。{string.Join(" ", check.Issues)} 请打开“检查启动配置”查看处理步骤。");

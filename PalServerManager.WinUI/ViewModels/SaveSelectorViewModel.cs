@@ -72,7 +72,7 @@ public partial class SaveSelectorViewModel(SaveSlotService slots, BackupService 
         IsBusy = true;
         try
         {
-            var snapshot = await Task.Run(() => deletion.DeleteAsync(selected.Id));
+            var snapshot = await Task.Run(() => deletion.DeleteAsync(selected.Id, selected.WorldUid));
             await ReloadAsync();
             Feedback = $"存档 {selected.Id} 已删除，保护快照保留：{snapshot}";
         }

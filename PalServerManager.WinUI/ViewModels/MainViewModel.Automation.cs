@@ -48,16 +48,16 @@ public partial class MainViewModel
     {
         _shutdown.ResetIdle();
         if (!value) IdleShutdownPowerOff = false;
-        if (_settingsReady && !_initializingSettings) _ = PersistSettingsAsync();
+        QueueSettings();
         StatusMessage = value ? "空服自动处理已开启；将在成功读取玩家状态后计时。" : "空服自动处理已关闭。";
     }
 
     partial void OnIdleShutdownMinutesChanged(double value)
     {
         _shutdown.ResetIdle();
-        if (!_settingsReady || _initializingSettings || !double.IsFinite(value) || value < 1 || value > 1440) return;
-        var revision = Interlocked.Increment(ref _settingsWriteRevision);
-        _ = PersistSettingsAfterDebounceAsync(revision);
+        if (!double.IsFinite(value) || value < 1 || value > 1440) return;
+        _lastIdleMinutes = (int)Math.Round(value);
+        QueueSettings();
     }
 
     partial void OnIdleShutdownPowerOffChanged(bool value)
@@ -171,30 +171,30 @@ public partial class MainViewModel
         _scheduleAnnouncements.Clear();
     }
 
-    private async Task PersistSettingsAsync()
+    private void QueueSettings()
     {
-        try
+        if (!_settingsReady || _initializingSettings) return;
+        _settings.Stage(new ManagerSettings
         {
-            await _settings.SaveAsync(new ManagerSettings
-            {
-                ExitAfterStop = ExitAfterStop,
-                IdleShutdownEnabled = IdleShutdownEnabled,
-                IdleShutdownMinutes = (int)Math.Clamp(Math.Round(IdleShutdownMinutes), 1, 1440)
-            }, _lifetime.Token);
-        }
-        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
-        catch (Exception exception) { StatusMessage = $"保存空服设置失败：{exception.Message}"; }
+            ExitAfterStop = ExitAfterStop,
+            IdleShutdownEnabled = IdleShutdownEnabled,
+            IdleShutdownMinutes = _lastIdleMinutes
+        });
+        _ = PersistSettingsAfterDebounceAsync(++_settingsWriteRevision, _lifetime.Token);
     }
 
-    private async Task PersistSettingsAfterDebounceAsync(long revision)
+    private async Task PersistSettingsAfterDebounceAsync(long revision, CancellationToken token)
     {
         try
         {
-            await Task.Delay(TimeSpan.FromMilliseconds(400), _lifetime.Token);
-            if (revision == Interlocked.Read(ref _settingsWriteRevision)) await PersistSettingsAsync();
+            await Task.Delay(400, token);
+            if (revision == _settingsWriteRevision) await _settings.FlushAsync(token);
         }
-        catch (OperationCanceledException) when (_lifetime.IsCancellationRequested) { }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (Exception error) { ShowError($"保存管理设置失败：{error.Message}"); }
     }
+
+    internal Task FlushSettingsAsync() => _settings.FlushAsync();
 
     private async Task AnnounceSafeAsync(string message)
     {

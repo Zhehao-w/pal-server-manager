@@ -12,15 +12,12 @@ public sealed class ServerProcessService(PalContext context, LoggingService log)
 
     public ServerProcessSnapshot GetSnapshot() => GetSnapshot(context.ServerPaths);
 
-    internal static ServerProcessSnapshot GetSnapshot(ServerPaths paths)
-    {
-        var allowed = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-        {
-            Path.GetFullPath(paths.ServerExe),
-            Path.GetFullPath(paths.ShippingCmdExe),
-            Path.GetFullPath(paths.ShippingExe)
-        };
+    internal static bool IsServerExecutable(ServerPaths paths, string path) =>
+        PathSafety.PathsEqual(path, paths.ServerExe) || PathSafety.PathsEqual(path, paths.ShippingCmdExe) ||
+        PathSafety.PathsEqual(path, paths.ShippingExe);
 
+    private static List<Process> FindProcesses(ServerPaths paths, bool retainHandles = false)
+    {
         Exception? unknown = null;
         var matched = new List<Process>();
         try
@@ -31,9 +28,11 @@ public sealed class ServerProcessService(PalContext context, LoggingService log)
                 {
                     try
                     {
+                        // Pin the Windows process object before checking its image. Never reopen by PID to kill.
+                        if (retainHandles) _ = process.SafeHandle;
                         var path = process.MainModule?.FileName;
                         if (path is null) throw new InvalidOperationException("无法读取进程路径。");
-                        if (allowed.Contains(Path.GetFullPath(path))) matched.Add(process);
+                        if (IsServerExecutable(paths, path) && (!retainHandles || !process.HasExited)) matched.Add(process);
                         else process.Dispose();
                     }
                     catch (Exception error)
@@ -46,6 +45,20 @@ public sealed class ServerProcessService(PalContext context, LoggingService log)
 
             if (unknown is not null)
                 throw new InvalidOperationException("无法确认 PalServer 进程状态，请检查运行权限。", unknown);
+            return matched;
+        }
+        catch
+        {
+            foreach (var process in matched) process.Dispose();
+            throw;
+        }
+    }
+
+    internal static ServerProcessSnapshot GetSnapshot(ServerPaths paths)
+    {
+        var matched = FindProcesses(paths);
+        try
+        {
             var ids = matched.Select(p => p.Id).Distinct().Order().ToArray();
             var cpu = matched.Sum(p => TryRead(() => p.TotalProcessorTime.TotalSeconds));
             var memory = matched.Sum(p => TryRead(() => (double)p.WorkingSet64)) / (1024d * 1024d);
@@ -119,18 +132,23 @@ public sealed class ServerProcessService(PalContext context, LoggingService log)
 
     public async Task<bool> ForceStopAsync(CancellationToken cancellationToken = default)
     {
-        var snapshot = GetSnapshot();
-        if (!snapshot.IsRunning)
+        cancellationToken.ThrowIfCancellationRequested();
+        var targets = FindProcesses(context.ServerPaths, retainHandles: true);
+        try
         {
-            await log.WriteAsync("PalServer is not running; there is nothing to force-stop.", cancellationToken);
-            return false;
+            if (targets.Count == 0) return false;
+            await log.WriteAsync($"FORCE STOP requested without saving. Process IDs: {string.Join(", ", targets.Select(p => p.Id))}", cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            foreach (var process in targets)
+            {
+                // The launcher and shipping processes are individually verified. Do not kill unrelated children.
+                try { if (!process.HasExited) process.Kill(); }
+                catch (InvalidOperationException) when (process.HasExited) { }
+            }
         }
-
-        await log.WriteAsync($"FORCE STOP requested. No save or graceful shutdown command will be sent. Process IDs: {string.Join(", ", snapshot.ProcessIds)}", cancellationToken);
-        foreach (var id in snapshot.ProcessIds)
+        finally
         {
-            try { using var process = Process.GetProcessById(id); process.Kill(true); }
-            catch (ArgumentException) { }
+            foreach (var process in targets) process.Dispose();
         }
 
         var deadline = DateTimeOffset.UtcNow.AddSeconds(20);
