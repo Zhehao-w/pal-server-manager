@@ -707,6 +707,18 @@ internal static partial class RegressionCases
         True(!Directory.EnumerateDirectories(env.Context.ServerPaths.SaveRoot, ".pal-import-*").Any(), "failed import left staging content");
         True(!Directory.Exists(Path.Combine(env.Context.ServerPaths.SaveRoot, SaveSlotService.NewParkedFolderName(2, "tag"))),
             "failed import left canonical destination");
+
+        var changed = await env.Slots.LoadAsync();
+        changed.Slots[0].Tag = "external edit";
+        var competing = NewImporter(env, discovery, checkpoint: point =>
+        {
+            if (point == WorldImportCheckpoint.BeforeRegistryCommit)
+                File.WriteAllBytes(env.Context.StatePaths.RegistryPath, JsonSerializer.SerializeToUtf8Bytes(changed, ManagerJson.Default.SaveSlotRegistry));
+        });
+        await ThrowsAsync<AggregateException>(() => competing.ImportAsync(folder, uid, "tag", choice));
+        Equal("external edit", (await env.Slots.LoadAsync()).Slots[0].Tag);
+        True(File.Exists(env.Context.StatePaths.PendingOperationPath), "ambiguous import lost journal");
+        EqualFileSnapshots(originalFiles, SnapshotFiles(folder));
     });
 
     internal static WorldImportService NewImporter(TestEnvironment env, WorldDiscoveryService discovery,

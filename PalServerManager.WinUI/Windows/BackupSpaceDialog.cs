@@ -56,7 +56,7 @@ internal static partial class SteamServerDialogs
             body.Children.Add(releasable);
             body.Children.Add(usage);
             var restore = Button("恢复已删除世界…");
-            bool recovering = false;
+            StoredBackup? recovery = null;
             if (feedback.Length > 0) body.Children.Add(Line(feedback));
             var dialog = Dialog(root, "备份空间", body, "删除所选…");
             dialog.SecondaryButtonText = "立即清理…";
@@ -89,7 +89,12 @@ internal static partial class SteamServerDialogs
             actions.Children.Add(select);
             body.Children.Add(actions);
             body.Children.Add(restore);
-            restore.Click += (_, _) => { recovering = true; dialog.Hide(); };
+            restore.Click += (_, _) =>
+            {
+                if (Selected() is not [{ CanRestore: true } selected]) return;
+                recovery = selected;
+                dialog.Hide();
+            };
             var estimate = Line("");
             body.Children.Add(estimate);
             List<StoredBackup> planned = [];
@@ -149,9 +154,8 @@ internal static partial class SteamServerDialogs
             }));
             Refresh();
             var result = await dialog.ShowAsync();
-            if (recovering)
+            if (recovery is { } item)
             {
-                var item = Selected().Single();
                 if (!await ManagerDialogs.ConfirmAsync(root, "恢复已删除世界",
                     $"{item.Tag}\n{item.Entry.DisplayText}\n停服后恢复为非当前世界，保留原编号、独立设置和恢复副本。不会更换当前世界或覆盖全局配置。")) continue;
                 WorldImportResult? imported = null;

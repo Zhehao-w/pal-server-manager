@@ -28,12 +28,14 @@ public sealed class WorldImportService(
         if (IsRunning()) throw new InvalidOperationException("导入前必须关闭 PalServer。");
         if (File.Exists(context.StatePaths.PendingOperationPath)) throw new InvalidOperationException("存在未完成的存档事务，不能导入。");
         var selectedPath = Path.GetFullPath(sourcePath);
+        var oldRegistry = await File.ReadAllBytesAsync(context.StatePaths.RegistryPath, cancellationToken);
         var registry = await slots.LoadAsync(cancellationToken);
+        RequireOriginalRegistry(oldRegistry);
         await identity.AuditOrThrowAsync(registry, cancellationToken: cancellationToken);
         var candidate = await RequireCandidateAsync(registry, selectedPath, expectedUid, cancellationToken);
         var canonical = TryGetCanonicalAdoption(candidate, registry);
         if (canonical is not null)
-            return await AdoptCanonicalAsync(registry, candidate, canonical.Value.Id, canonical.Value.Tag,
+            return await AdoptCanonicalAsync(registry, oldRegistry, candidate, canonical.Value.Id, canonical.Value.Tag,
                 sourceSettings, cancellationToken);
         if (registry.NextSlotId < 0 || registry.NextSlotId <= registry.Slots.Max(slot => slot.Id) ||
             registry.NextSlotId == int.MaxValue)
@@ -59,9 +61,9 @@ public sealed class WorldImportService(
         var worldSource = candidate.WorldPath!;
         BackupService.RejectReparsePoints(worldSource); // Deep checks belong to copy, not Rescan.
         var sourceHashes = HashDirectory(worldSource);
-        var oldRegistry = await File.ReadAllBytesAsync(context.StatePaths.RegistryPath, cancellationToken);
         var desired = new SaveSlotRegistry { Version = registry.Version, ActiveSlotId = registry.ActiveSlotId,
             NextSlotId = Math.Max(registry.NextSlotId, checked(slot.Id + 1)), Slots = registry.Slots.Concat([slot]).ToList() };
+        RequireOriginalRegistry(oldRegistry);
         var staging = PathSafety.RequireInside(context.ServerPaths.SaveRoot,
             Path.Combine(context.ServerPaths.SaveRoot, $".pal-import-{Guid.NewGuid():N}"));
         var publishedWorld = Path.Combine(destination, slot.WorldGuid);
@@ -100,11 +102,7 @@ public sealed class WorldImportService(
             await identity.AuditOrThrowAsync(registry, checkInterruptedOperation: false, cancellationToken: cancellationToken);
             checkpoint?.Invoke(WorldImportCheckpoint.BeforeRegistryCommit);
             verify?.Invoke();
-            await slots.SaveAsync(desired, cancellationToken, () =>
-            {
-                if (IsRunning() || !oldRegistry.SequenceEqual(File.ReadAllBytes(context.StatePaths.RegistryPath)))
-                    throw new InvalidOperationException("服务器已启动或登记已变化，已中止导入。");
-            });
+            await slots.SaveAsync(desired, cancellationToken, () => RequireOriginalRegistry(oldRegistry));
             journal.Complete();
         }
         catch (Exception original)
@@ -166,7 +164,13 @@ public sealed class WorldImportService(
         return registry.Slots.Any(slot => slot.Id == id) ? null : (id, tag);
     }
 
-    private async Task<WorldImportResult> AdoptCanonicalAsync(SaveSlotRegistry registry, WorldObservation candidate,
+    private void RequireOriginalRegistry(byte[] expected)
+    {
+        if (IsRunning() || !expected.AsSpan().SequenceEqual(File.ReadAllBytes(context.StatePaths.RegistryPath)))
+            throw new InvalidOperationException("服务器已启动或登记已变化，已中止导入。");
+    }
+
+    private async Task<WorldImportResult> AdoptCanonicalAsync(SaveSlotRegistry registry, byte[] oldRegistry, WorldObservation candidate,
         int slotId, string tag, ExistingWorldSettingsChoice sourceSettings, CancellationToken cancellationToken)
     {
         var folderName = Path.GetFileName(candidate.FolderPath.TrimEnd(Path.DirectorySeparatorChar));
@@ -182,10 +186,10 @@ public sealed class WorldImportService(
             throw new InvalidOperationException("规范目录中的编号已有设置档或历史文件；不能原位接入。");
         var desired = new SaveSlotRegistry { Version = registry.Version, ActiveSlotId = registry.ActiveSlotId,
             NextSlotId = Math.Max(registry.NextSlotId, checked(slot.Id + 1)), Slots = registry.Slots.Concat([slot]).ToList() };
-        var oldRegistry = await File.ReadAllBytesAsync(context.StatePaths.RegistryPath, cancellationToken);
         var operation = new PendingOperation { Type = "AdoptCanonicalWorld", FromSlot = registry.ActiveSlotId,
             FromWorldUid = registry.Slots.Single(item => item.Id == registry.ActiveSlotId).WorldGuid,
             ToSlot = slot.Id, ToWorldUid = slot.WorldGuid, SourcePath = worldSource, QuarantinePath = candidate.FolderPath };
+        RequireOriginalRegistry(oldRegistry);
         var disabledOptions = new List<(string Original, string Disabled)>();
         var journalCreated = false;
         try
@@ -211,7 +215,7 @@ public sealed class WorldImportService(
             await RequireCandidateAsync(registry, candidate.FolderPath, slot.WorldGuid, cancellationToken);
             await identity.AuditOrThrowAsync(registry, checkInterruptedOperation: false, cancellationToken: cancellationToken);
             checkpoint?.Invoke(WorldImportCheckpoint.BeforeRegistryCommit);
-            await slots.SaveAsync(desired, cancellationToken);
+            await slots.SaveAsync(desired, cancellationToken, () => RequireOriginalRegistry(oldRegistry));
             journal.Complete();
         }
         catch (Exception original)
