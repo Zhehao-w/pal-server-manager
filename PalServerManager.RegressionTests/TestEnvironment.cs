@@ -97,7 +97,11 @@ internal static partial class RegressionCases
 }
 sealed record TestEnvironment(PalContext Context, SafeFileService Files, LoggingService Log, ServerProcessService Processes, SaveSlotService Slots, WorldSettingsService WorldSettings)
 {
-    public BackupService Backups => new(Context, Processes, Slots, WorldSettings, Files, Log);
+    public WorldDiscoveryService Discovery => new(Context.ServerPaths, Context.StatePaths);
+    public BackupService Backups { get; } = new(Context, Processes, Slots, WorldSettings, Files, Log);
+    public BackupService WithBackupHooks(Action<BackupCheckpoint, string>? checkpoint = null,
+        Func<string, long, bool>? capacityProbe = null, Func<string, string>? volumeIdentity = null) =>
+        new(Context, Processes, Slots, WorldSettings, Files, Log, checkpoint, capacityProbe, volumeIdentity);
     public WorldIdentityAuditService Identity => new(Context, Slots, WorldSettings);
     public ServerManagerService Manager(HttpClient http) => new(Context, Processes, new PalRestApiService(Context, http, (_, _) => { }),
         Slots, WorldSettings, new KeepAwakeService(() => new MemoryStream()), Backups, Identity,

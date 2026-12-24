@@ -26,6 +26,56 @@ internal static class FileTreeService
         }
     }
 
+    internal sealed record Fingerprint(bool IsDirectory, long Length, string Hash, DateTime LastWriteTimeUtc);
+
+    internal static async Task<Dictionary<string, Fingerprint>> InventoryAsync(string root, CancellationToken token, string? skipFile = null)
+    {
+        var result = new Dictionary<string, Fingerprint>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (item, directory) in Walk(root))
+        {
+            token.ThrowIfCancellationRequested();
+            var relative = Path.GetRelativePath(root, item);
+            if (!directory && StringComparer.OrdinalIgnoreCase.Equals(relative, skipFile)) continue;
+            if (directory) result.Add(relative, new(true, 0, "", default));
+            else
+            {
+                await using var stream = new FileStream(item, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, true);
+                var hash = Convert.ToHexString(await SHA256.HashDataAsync(stream, token));
+                result.Add(relative, new(false, stream.Length, hash, File.GetLastWriteTimeUtc(item)));
+            }
+        }
+        return result;
+    }
+
+    internal static async Task CopyNewAsync(string originalFile, string destination, DateTime timestamp, CancellationToken cancellationToken)
+    {
+        PathSafety.RejectReparse(originalFile);
+        PathSafety.RejectReparse(destination);
+        await using (var input = new FileStream(originalFile, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, true))
+        await using (var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, true))
+        {
+            await input.CopyToAsync(output, cancellationToken);
+            await output.FlushAsync(cancellationToken);
+            output.Flush(flushToDisk: true);
+        }
+        File.SetLastWriteTimeUtc(destination, timestamp);
+    }
+
+    internal static long DirectoryBytes(string root, CancellationToken ct = default)
+    {
+        long total = 0;
+        foreach (var (path, directory) in Walk(root))
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!directory) total = checked(total + new FileInfo(path).Length);
+        }
+        return total;
+    }
+
+    internal static Dictionary<string, string> HashDirectory(string root) =>
+        Walk(root).Where(x => !x.IsDirectory).ToDictionary(
+            x => Path.GetRelativePath(root, x.Path).Replace('\\', '/'), x => HashFile(x.Path), StringComparer.OrdinalIgnoreCase);
+
     internal static string HashFile(string path)
     {
         using var stream = File.OpenRead(path);

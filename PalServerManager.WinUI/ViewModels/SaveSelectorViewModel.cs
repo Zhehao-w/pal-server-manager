@@ -6,7 +6,7 @@ using HaoHaoTianTian.PalHR.Services;
 
 namespace HaoHaoTianTian.PalHR.ViewModels;
 
-public partial class SaveSelectorViewModel(SaveSlotService slots, BackupService backups, WorldSettingsService worldSettings, DeleteWorldService deletion) : ObservableObject
+public partial class SaveSelectorViewModel(SaveSlotService slots, BackupService backups, WorldSettingsService worldSettings, DeleteWorldService deletion, ServerManagerService manager) : ObservableObject
 {
     private SaveSlotRegistry? _registry;
     public Func<Task<(string Tag, NewWorldSettingsMode Mode)?>>? NewWorldAsync { get; set; }
@@ -91,7 +91,7 @@ public partial class SaveSelectorViewModel(SaveSlotService slots, BackupService 
             var session = await worldSettings.LoadEditorSessionAsync(slot);
             var result = await EditWorldSettingsAsync(session);
             if (result is null) return;
-            await worldSettings.SaveEditorResultAsync(slot, session, result);
+            await manager.RunExclusiveAsync("保存世界设置", ct => worldSettings.SaveEditorResultAsync(slot, session, result, ct));
             Feedback = "世界设置已保存，将在此存档下次启动时生效。";
         }
         catch (Exception exception) { Feedback = $"世界设置操作失败：{exception.Message}"; }
@@ -106,9 +106,12 @@ public partial class SaveSelectorViewModel(SaveSlotService slots, BackupService 
         IsBusy = true;
         try
         {
-            await slots.RenameTagAsync(selectedId, EditTag);
-            await ReloadAsync(selectedId);
-            if (_registry is not null) await worldSettings.UpdateProfileTagAsync(slots.GetSlot(_registry, selectedId));
+            await manager.RunExclusiveAsync("修改存档标签", async ct =>
+            {
+                await slots.RenameTagAsync(selectedId, EditTag, ct);
+                await ReloadAsync(selectedId);
+                if (_registry is not null) await worldSettings.UpdateProfileTagAsync(slots.GetSlot(_registry, selectedId), ct);
+            });
             EditTag = "";
             Feedback = "标签已更新";
         }

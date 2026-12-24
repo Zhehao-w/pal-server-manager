@@ -14,14 +14,11 @@ public sealed class WorldImportService(
     OperationJournalService journal, LoggingService log,
     Action<WorldImportCheckpoint>? checkpoint = null, Func<bool>? serverRunning = null)
 {
-    private readonly SemaphoreSlim _gate = new(1, 1);
     private bool IsRunning() => serverRunning?.Invoke() ?? processes.GetSnapshot().IsRunning;
 
-    public async Task<WorldImportResult> ImportAsync(string sourcePath, string expectedUid, string tag,
-        ExistingWorldSettingsChoice sourceSettings, CancellationToken cancellationToken = default)
-    {
-        if (!await _gate.WaitAsync(0, cancellationToken)) throw new InvalidOperationException("已有导入操作在进行。");
-        try
+    public Task<WorldImportResult> ImportAsync(string sourcePath, string expectedUid, string tag,
+        ExistingWorldSettingsChoice sourceSettings, CancellationToken cancellationToken = default) =>
+        ServerOperations.For(context).RunAsync(async () =>
         {
             if (IsRunning()) throw new InvalidOperationException("导入前必须关闭 PalServer。");
             if (File.Exists(context.StatePaths.PendingOperationPath)) throw new InvalidOperationException("存在未完成的存档事务，不能导入。");
@@ -53,7 +50,7 @@ public sealed class WorldImportService(
 
             var worldSource = candidate.WorldPath!;
             BackupService.RejectReparsePoints(worldSource); // Deep checks belong to copy, not Rescan.
-            var sourceHashes = HashFiles(worldSource);
+            var sourceHashes = HashDirectory(worldSource);
             var oldRegistry = await File.ReadAllBytesAsync(context.StatePaths.RegistryPath, cancellationToken);
             var desired = new SaveSlotRegistry { Version = registry.Version, ActiveSlotId = registry.ActiveSlotId,
                 NextSlotId = checked(slot.Id + 1), Slots = registry.Slots.Concat([slot]).ToList() };
@@ -69,8 +66,8 @@ public sealed class WorldImportService(
             {
                 Directory.CreateDirectory(staging);
                 FileTreeService.Copy(worldSource, Path.Combine(staging, slot.WorldGuid), cancellationToken);
-                if (!HashMapsEqual(sourceHashes, HashFiles(worldSource)) ||
-                    !HashMapsEqual(sourceHashes, HashFiles(Path.Combine(staging, slot.WorldGuid))))
+                if (!HashMapsEqual(sourceHashes, HashDirectory(worldSource)) ||
+                    !HashMapsEqual(sourceHashes, HashDirectory(Path.Combine(staging, slot.WorldGuid))))
                     throw new InvalidOperationException("复制后的文件校验失败，未登记导入存档。");
                 if (IsRunning()) throw new InvalidOperationException("复制期间 PalServer 已启动，已取消导入。");
                 await RequireCandidateAsync(registry, selectedPath, expectedUid, cancellationToken);
@@ -81,7 +78,7 @@ public sealed class WorldImportService(
                 await journal.WriteAsync(operation, "Published", cancellationToken);
                 foreach (var conflict in worldOptions.Detect(desired, slot.Id))
                     await worldOptions.BackupAndDisableAsync(conflict, cancellationToken);
-                publishedHashes = HashFiles(publishedWorld);
+                publishedHashes = HashDirectory(publishedWorld);
                 checkpoint?.Invoke(WorldImportCheckpoint.BeforeProfileWrite);
                 await settings.CommitNewWorldProfileAsync(slot.Id, slot.WorldGuid, slot.Tag, values, cancellationToken);
                 await settings.LoadProfileAsync(slot.Id, slot.WorldGuid, cancellationToken);
@@ -89,8 +86,8 @@ public sealed class WorldImportService(
 
                 var beforeCommit = await File.ReadAllBytesAsync(context.StatePaths.RegistryPath, cancellationToken);
                 if (IsRunning() || !oldRegistry.SequenceEqual(beforeCommit) ||
-                    !HashMapsEqual(sourceHashes, HashFiles(worldSource)) ||
-                    !HashMapsEqual(publishedHashes, HashFiles(publishedWorld)))
+                    !HashMapsEqual(sourceHashes, HashDirectory(worldSource)) ||
+                    !HashMapsEqual(publishedHashes, HashDirectory(publishedWorld)))
                     throw new InvalidOperationException("导入期间服务器、来源或登记内容发生变化；已取消。");
                 await identity.AuditOrThrowAsync(registry, checkInterruptedOperation: false, cancellationToken: cancellationToken);
                 checkpoint?.Invoke(WorldImportCheckpoint.BeforeRegistryCommit);
@@ -117,7 +114,7 @@ public sealed class WorldImportService(
                         throw new InvalidOperationException("登记内容已变化，保留事务证据供检查。");
                     if (Directory.Exists(destination))
                     {
-                        if (publishedHashes is null || !HashMapsEqual(publishedHashes, HashFiles(publishedWorld)))
+                        if (publishedHashes is null || !HashMapsEqual(publishedHashes, HashDirectory(publishedWorld)))
                             throw new InvalidOperationException("已发布目录状态不明，保留事务证据供检查。");
                         BackupService.RejectReparsePoints(destination);
                         Directory.Delete(destination, recursive: true);
@@ -137,9 +134,8 @@ public sealed class WorldImportService(
             }
 
             return await FinishCommittedAsync(slot, candidate, sourceHashes);
-        }
-        finally { _gate.Release(); }
-    }
+        }, cancellationToken);
+
 
     private (int Id, string Tag)? TryGetCanonicalAdoption(WorldObservation candidate, SaveSlotRegistry registry)
     {
@@ -164,7 +160,7 @@ public sealed class WorldImportService(
         var worldSource = candidate.WorldPath!;
         BackupService.RejectReparsePoints(candidate.FolderPath);
         BackupService.RejectReparsePoints(worldSource);
-        var sourceHashes = HashFiles(worldSource);
+        var sourceHashes = HashDirectory(worldSource);
         var values = await settings.ResolveExistingWorldSourceAsync(sourceSettings, registry, cancellationToken);
         var slot = new SaveSlot { Id = slotId, Tag = tag, WorldGuid = candidate.WorldUid!, ParkedFolder = folderName,
             CreatedAtUtc = DateTimeOffset.UtcNow.ToString("O") };
@@ -197,7 +193,7 @@ public sealed class WorldImportService(
             await journal.WriteAsync(operation, "ProfilePrepared", cancellationToken);
             var beforeCommit = await File.ReadAllBytesAsync(context.StatePaths.RegistryPath, cancellationToken);
             if (IsRunning() || !oldRegistry.SequenceEqual(beforeCommit) ||
-                !SameHashesExceptDisabledOptions(sourceHashes, HashFiles(worldSource), worldSource, disabledOptions))
+                !SameHashesExceptDisabledOptions(sourceHashes, HashDirectory(worldSource), worldSource, disabledOptions))
                 throw new InvalidOperationException("原位接入期间服务器、来源或登记内容发生变化；已取消。");
             await RequireCandidateAsync(registry, candidate.FolderPath, slot.WorldGuid, cancellationToken);
             await identity.AuditOrThrowAsync(registry, checkInterruptedOperation: false, cancellationToken: cancellationToken);
@@ -222,7 +218,7 @@ public sealed class WorldImportService(
                 }
                 if (File.Exists(profilePath) || File.Exists(profilePath + ".previous"))
                     throw new InvalidOperationException("未提交的世界设置档未能清理，保留事务证据供检查。");
-                if (!HashMapsEqual(sourceHashes, HashFiles(worldSource)))
+                if (!HashMapsEqual(sourceHashes, HashDirectory(worldSource)))
                     throw new InvalidOperationException("原位来源未恢复到接入前状态，保留事务证据供检查。");
                 if (journalCreated) journal.Complete();
             }
@@ -245,12 +241,11 @@ public sealed class WorldImportService(
         var adjusted = new Dictionary<string, string>(actual, StringComparer.OrdinalIgnoreCase);
         foreach (var pair in disabled)
         {
-            var disabledKey = Path.GetRelativePath(worldRoot, pair.Disabled);
+            var disabledKey = Path.GetRelativePath(worldRoot, pair.Disabled).Replace('\\', '/');
             if (disabledKey is not null && adjusted.Remove(disabledKey, out var hash))
-                adjusted[Path.GetRelativePath(worldRoot, pair.Original)] = hash;
+                adjusted[Path.GetRelativePath(worldRoot, pair.Original).Replace('\\', '/')] = hash;
         }
-        return expected.Count == adjusted.Count && expected.All(item => adjusted.TryGetValue(item.Key, out var hash) &&
-            string.Equals(item.Value, hash, StringComparison.OrdinalIgnoreCase));
+        return HashMapsEqual(expected, adjusted);
     }
 
     private static readonly Regex CanonicalFolderRegex = new("^0 - Slot ([0-9]{3,}) - (.+)$", RegexOptions.CultureInvariant);
@@ -287,7 +282,7 @@ public sealed class WorldImportService(
         if ((!string.Equals(container, candidate.WorldPath, StringComparison.OrdinalIgnoreCase) &&
              Directory.EnumerateFileSystemEntries(container, "*", SearchOption.TopDirectoryOnly)
                  .Any(path => !string.Equals(path, candidate.WorldPath, StringComparison.OrdinalIgnoreCase))) ||
-            !HashMapsEqual(sourceHashes, HashFiles(candidate.WorldPath!)))
+            !HashMapsEqual(sourceHashes, HashDirectory(candidate.WorldPath!)))
             return "已导入存档，但旧来源含额外内容或已变化，未自动删除；请检查重复 UID 文件夹。";
         Directory.Delete(container, recursive: true);
         return null;
@@ -303,13 +298,5 @@ public sealed class WorldImportService(
             !string.Equals(candidate.WorldUid, expectedUid, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("候选存档已变化、损坏或 UID 重复；请重新扫描。");
         return candidate;
-    }
-
-    private static Dictionary<string, string> HashFiles(string root)
-    {
-        BackupService.RejectReparsePoints(root);
-        return Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories).ToDictionary(
-            path => Path.GetRelativePath(root, path),
-            path => HashFile(path), StringComparer.OrdinalIgnoreCase);
     }
 }

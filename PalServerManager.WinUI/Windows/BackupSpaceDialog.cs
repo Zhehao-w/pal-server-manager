@@ -11,13 +11,23 @@ internal static partial class SteamServerDialogs
 {
     internal static async Task CheckStorageAsync(InfoBar warning, BackupService service)
     {
-        await service.CheckRetentionOnStartupAsync();
-        await RefreshWarningAsync(warning, service);
+        try
+        {
+            await service.StartMaintenanceAsync();
+            if (warning.XamlRoot is not null) await RefreshWarningAsync(warning, service);
+        }
+        catch (Exception error)
+        {
+            if (warning.XamlRoot is null) return;
+            warning.Message = $"无法检查备份空间：{error.Message}";
+            warning.IsOpen = true;
+        }
     }
 
     private static async Task RefreshWarningAsync(InfoBar warning, BackupService service)
     {
         var message = await service.SpaceWarningAsync();
+        if (warning.XamlRoot is null) return;
         warning.Message = message ?? "";
         warning.IsOpen = message != null;
     }

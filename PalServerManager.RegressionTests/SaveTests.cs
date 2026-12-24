@@ -213,7 +213,7 @@ internal static partial class RegressionCases
         await InTempAsync(async root =>
         {
             var fixture = await CreateDeleteFixtureAsync(root);
-            var blockedBackup = CreateDeleteBackup(fixture, capacityProbe: (_, _) => false);
+            var blockedBackup = fixture.Env.WithBackupHooks(capacityProbe: (_, _) => false);
             await ThrowsAsync<IOException>(() => CreateDeletion(fixture, blockedBackup).DeleteAsync(1, fixture.ParkedUid));
             True(Directory.Exists(fixture.ParkedPath), "snapshot failure changed world");
             Equal(2, (await fixture.Env.Slots.LoadAsync()).Slots.Count);
@@ -333,7 +333,7 @@ internal static partial class RegressionCases
         Action<DeleteWorldCheckpoint>? checkpoint = null, Func<bool>? running = null, Action<string>? purge = null) =>
         new(fixture.Env.Context, fixture.Env.Processes, fixture.Env.Slots,
             fixture.Env.Identity,
-            backup ?? CreateDeleteBackup(fixture), fixture.Env.Files,
+            backup ?? fixture.Env.Backups, fixture.Env.Files,
             new OperationJournalService(fixture.Env.Context, fixture.Env.Files), fixture.Env.Log,
             checkpoint, running, purge);
 
@@ -409,7 +409,7 @@ internal static partial class RegressionCases
     {
         var fixture = await CreateDeleteFixtureAsync(root); var env = fixture.Env;
         var saveRoot = env.Context.ServerPaths.SaveRoot;
-        var discovery = new WorldDiscoveryService(env.Context.ServerPaths, env.Context.StatePaths);
+        var discovery = env.Discovery;
         var registry = await env.Slots.LoadAsync();
         var initial = await discovery.ScanAsync(registry);
         Equal(WorldDiscoveryStatus.RegisteredHealthy, initial.Worlds.Single(world => world.FolderName == "0").Status);
@@ -461,7 +461,7 @@ internal static partial class RegressionCases
     internal static Task ReadOnlyRescanAsync() => InTempAsync(async root =>
     {
         var fixture = await CreateDeleteFixtureAsync(root); var env = fixture.Env;
-        var discovery = new WorldDiscoveryService(env.Context.ServerPaths, env.Context.StatePaths);
+        var discovery = env.Discovery;
         var registry = await env.Slots.LoadAsync();
         var beforeSaves = SnapshotFiles(env.Context.ServerPaths.SaveRoot);
         var beforeState = SnapshotFiles(env.Context.StatePaths.StateRoot);
@@ -499,7 +499,7 @@ internal static partial class RegressionCases
         var sourceProfile = JsonSerializer.Deserialize<WorldSettingsProfile>(await File.ReadAllTextAsync(env.Context.StatePaths.WorldProfilePath(1)))!;
         sourceProfile.Values["ExpRate"] = "5.000000";
         await env.Files.WriteJsonAsync(env.Context.StatePaths.WorldProfilePath(1), sourceProfile);
-        var discovery = new WorldDiscoveryService(env.Context.ServerPaths, env.Context.StatePaths);
+        var discovery = env.Discovery;
         var importer = NewImporter(env, discovery);
         var originalActive = SnapshotFiles(env.Context.ServerPaths.ActivePath);
         var originalParked = SnapshotFiles(fixture.ParkedPath);
@@ -592,7 +592,7 @@ internal static partial class RegressionCases
         await File.WriteAllTextAsync(env.Context.ServerPaths.UserSettingsPath, $"DedicatedServerName={activeUid}");
         await env.Slots.SaveAsync(registry);
         await WriteProfileAsync(env, registry.Slots[0], activeUid);
-        var discovery = new WorldDiscoveryService(env.Context.ServerPaths, env.Context.StatePaths);
+        var discovery = env.Discovery;
         var beforeScanSaves = SnapshotFiles(env.Context.ServerPaths.SaveRoot);
         var beforeScanState = SnapshotFiles(env.Context.StatePaths.StateRoot);
         var report = await discovery.ScanAsync(registry);
@@ -636,7 +636,7 @@ internal static partial class RegressionCases
         await WriteProfileAsync(env, registry.Slots[0], activeUid);
         var registryBefore = await File.ReadAllBytesAsync(env.Context.StatePaths.RegistryPath);
         var worldBefore = SnapshotFiles(world);
-        var discovery = new WorldDiscoveryService(env.Context.ServerPaths, env.Context.StatePaths);
+        var discovery = env.Discovery;
         var importer = NewImporter(env, discovery, checkpoint: point =>
         {
             if (point == WorldImportCheckpoint.AfterWorldOptionRename) throw new IOException("synthetic post-rename failure");
@@ -658,7 +658,7 @@ internal static partial class RegressionCases
     internal static Task WorldImportRefusalsAsync() => InTempAsync(async root =>
     {
         var fixture = await CreateDeleteFixtureAsync(root); var env = fixture.Env;
-        var discovery = new WorldDiscoveryService(env.Context.ServerPaths, env.Context.StatePaths);
+        var discovery = env.Discovery;
         const string uid = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC";
         var folder = Path.Combine(env.Context.ServerPaths.SaveRoot, "manual-candidate");
         var world = Path.Combine(folder, uid); CreateWorld(world, "candidate");

@@ -43,17 +43,13 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
         var name = Path.GetFileName(folder);
         var kind = isNative ? BackupKind.Native : name.StartsWith("pre-update-", StringComparison.OrdinalIgnoreCase) ? BackupKind.PreUpdate : BackupKind.Protection;
         if (!IsValidName(kind, name) || !IsValidBackup(folder)) return null;
-        RejectReparsePoints(folder);
         var timestamp = isNative ? name : name[^19..];
         var pattern = isNative ? "yyyy.MM.dd-HH.mm.ss" : "yyyyMMdd-HHmmss-fff";
         if (!DateTime.TryParseExact(timestamp, pattern, CultureInfo.InvariantCulture, DateTimeStyles.None, out var parsed))
             return null;
         var capturedAt = new DateTimeOffset(parsed);
+        var bytes = DirectoryBytes(folder);
         var playerCount = CountPlayerSaves(folder);
-        var bytes = Directory.EnumerateFiles(folder, "*", SearchOption.AllDirectories).Sum(path =>
-        {
-            try { return new FileInfo(path).Length; } catch { return 0L; }
-        });
         var label = kind == BackupKind.PreUpdate ? "更新前保护" : isNative ? "游戏自动备份" : "回档前保护";
         return new BackupEntry(kind, label, name, capturedAt, capturedAt.LocalDateTime.ToString("yyyy-MM-dd HH:mm:ss"), playerCount, bytes / (1024d * 1024d), folder)
         { HasManagerManifest = File.Exists(Path.Combine(folder, "manager-manifest.json")) };
@@ -185,7 +181,7 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
         var root = PathSafety.RequireInside(context.StatePaths.BackupRoot, context.StatePaths.WorldBackupRoot(slot.WorldGuid));
         var name = $"pre-update-{DateTime.Now:yyyyMMdd-HHmmss-fff}";
         var destination = await Task.Run(() => CreateVerifiedSnapshotAsync(registry, slotId, worldPath, root, name, "pre-update", buildId, cancellationToken, progress), cancellationToken);
-        var size = Directory.EnumerateFiles(destination, "*", SearchOption.AllDirectories).Sum(path => new FileInfo(path).Length) / (1024d * 1024d);
+        var size = DirectoryBytes(destination, cancellationToken) / (1024d * 1024d);
         var count = CountPlayerSaves(destination);
         await MaintainAsync(slotId, destination);
         await log.WriteAsync($"Created pre-update snapshot for save {slot.Id}, world {slot.WorldGuid}, build {buildId}: {destination}", cancellationToken);
@@ -204,7 +200,7 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
         var final = PathSafety.RequireInside(root, Path.Combine(root, name));
         var incomplete = PathSafety.RequireInside(root, Path.Combine(root, $".incomplete-{name}"));
         var metadata = DeleteMetadataPaths(slot.Id);
-        var bytes = Directory.EnumerateFiles(source, "*", SearchOption.AllDirectories).Sum(path => new FileInfo(path).Length)
+        var bytes = DirectoryBytes(source, cancellationToken)
                     + metadata.Where(File.Exists).Sum(path => new FileInfo(path).Length);
         EnsureCapacity(root, bytes);
         Directory.CreateDirectory(root);
@@ -228,6 +224,7 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
             ValidateDeleteWorldSnapshot(incomplete, slot);
             checkpoint?.Invoke(BackupCheckpoint.BeforePublish, incomplete);
             MoveItem(incomplete, final);
+            InvalidateStorage();
             await log.WriteAsync($"Created verified delete snapshot for save {slot.Id}, world {slot.WorldGuid}: {final}", cancellationToken);
             return final;
         }
@@ -313,10 +310,6 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
         return map;
     }
 
-    private static Dictionary<string, string> HashDirectory(string root) =>
-        Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories).ToDictionary(
-            path => Path.GetRelativePath(root, path).Replace('\\', '/'), HashFile, StringComparer.OrdinalIgnoreCase);
-
     private async Task<string> CreateVerifiedSnapshotAsync(SaveSlotRegistry registry, int slotId, string worldPath,
         string root, string name, string type, string buildId, CancellationToken cancellationToken, IProgress<string>? progress = null)
     {
@@ -356,6 +349,7 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
         ValidateSnapshotManifest(incomplete, slotId, slots.GetSlot(registry, slotId).WorldGuid, required: true);
         checkpoint?.Invoke(BackupCheckpoint.BeforePublish, incomplete);
         MoveItem(incomplete, final); // same Manager-state volume; publish only after verification
+        InvalidateStorage();
         return final;
     }
 

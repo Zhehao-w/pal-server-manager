@@ -28,10 +28,8 @@ public partial class MainViewModel
             ShowError("预约时间必须晚于现在。");
             return;
         }
-        _shutdown.Schedule(target);
-        _lastScheduleRemainingSeconds = (target - DateTimeOffset.Now).TotalSeconds;
+        _shutdown.Schedule(target, DateTimeOffset.Now);
         HasSchedule = true;
-        _scheduleAnnouncements.Clear();
         var action = SchedulePowerOff ? "保存、关服并关闭电脑" : "保存并关服，电脑保持开启";
         StatusMessage = $"已预约 {target:yyyy-MM-dd HH:mm}：{action}。";
         await AnnounceSafeAsync($"Server shutdown scheduled for {target:yyyy-MM-dd HH:mm} (server local time). The world will be saved first.");
@@ -74,13 +72,8 @@ public partial class MainViewModel
             var remaining = scheduled - now;
             AutomationSummary = $"预约 {scheduled:MM-dd HH:mm} · 剩余 {FormatCountdown(remaining)}" +
                 (SchedulePowerOff ? " · 将关闭电脑" : "");
-            foreach (var threshold in new[] { 600, 300, 60, 10 })
-            {
-                if (_lastScheduleRemainingSeconds > threshold && remaining.TotalSeconds <= threshold &&
-                    remaining.TotalSeconds > 0 && _scheduleAnnouncements.Add(threshold))
-                    _ = AnnounceSafeAsync($"Server shutdown in {FormatAnnouncement(threshold)}. The world will be saved first.");
-            }
-            _lastScheduleRemainingSeconds = remaining.TotalSeconds;
+            if (_shutdown.TakeWarning(now) is int seconds)
+                _ = AnnounceSafeAsync($"Server shutdown in {FormatAnnouncement(seconds)}. The world will be saved first.");
             if (!IsBusy && remaining <= TimeSpan.Zero)
             {
                 var powerOff = SchedulePowerOff;
@@ -166,9 +159,7 @@ public partial class MainViewModel
     private void ClearSchedule()
     {
         _shutdown.Schedule(null);
-        _lastScheduleRemainingSeconds = null;
         HasSchedule = false;
-        _scheduleAnnouncements.Clear();
     }
 
     private void QueueSettings()
@@ -203,6 +194,6 @@ public partial class MainViewModel
         catch (Exception exception) when (exception is not OperationCanceledException) { StatusMessage = $"预约已设置，但广播失败：{exception.Message}"; }
     }
 
-    private static string FormatAnnouncement(int seconds) => seconds >= 60 ? $"{seconds / 60} minute{(seconds == 60 ? "" : "s")}" : $"{seconds} seconds";
+    private static string FormatAnnouncement(int seconds) => seconds >= 60 && seconds % 60 == 0 ? $"{seconds / 60} minute{(seconds == 60 ? "" : "s")}" : $"{seconds} seconds";
     private static string FormatCountdown(TimeSpan value) => value.TotalHours >= 1 ? $"{(int)value.TotalHours:00}:{value.Minutes:00}:{value.Seconds:00}" : $"{Math.Max(0, value.Minutes):00}:{Math.Max(0, value.Seconds):00}";
 }

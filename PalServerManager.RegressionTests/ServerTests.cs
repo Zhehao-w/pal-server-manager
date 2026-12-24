@@ -60,11 +60,67 @@ internal static partial class RegressionCases
         timer.Schedule(now.AddHours(1));
         timer.Observe(now, 0, duration);
         True(timer.IdleDeadline is null, "schedule did not supersede idle timer");
+        timer.Schedule(now.AddSeconds(90), now);
+        True(timer.TakeWarning(now) == null, "obsolete countdown announced");
+        Equal(60, timer.TakeWarning(now.AddSeconds(30))!.Value);
+        True(timer.TakeWarning(now.AddSeconds(31)) == null, "countdown repeated");
+        Equal(7, timer.TakeWarning(now.AddSeconds(83))!.Value);
+        timer.Schedule(now.AddSeconds(700), now);
+        Equal(9, timer.TakeWarning(now.AddSeconds(691))!.Value);
+        True(timer.TakeWarning(now.AddSeconds(700)) == null, "overdue countdown");
         timer.Schedule(null);
         timer.Observe(now.AddSeconds(40), 0, duration);
         Equal(now.AddSeconds(100), timer.IdleDeadline!.Value);
         return Task.CompletedTask;
     }
+
+    internal static Task MonitorSamplesAsync()
+    {
+        var monitor = new ServerMonitor();
+        var start = DateTimeOffset.UnixEpoch;
+        var sample = new ServerProcessSnapshot(true, [33], 1, 0, start);
+        True(monitor.SampleCpu(sample, start) is null, "first CPU sample has no baseline");
+        var next = sample with { TotalCpuSeconds = 1 + Environment.ProcessorCount * 5 };
+        Equal(50d, monitor.SampleCpu(next, start.AddSeconds(10))!.Value);
+        monitor.Succeeded(RestEndpoint.Info);
+        monitor.Failed(RestEndpoint.Players);
+        monitor.Failed(RestEndpoint.Players);
+        True(monitor.Degraded && monitor.Connected && !monitor.IdentityFailed, "independent REST endpoint states");
+        monitor.Succeeded(RestEndpoint.Players);
+        True(!monitor.Degraded, "failure counter did not reset");
+        True(monitor.SampleCpu(next with { StartedAt = start.AddSeconds(11) }, start.AddSeconds(20)) is null &&
+            !monitor.Connected, "server restart reused old samples");
+        return Task.CompletedTask;
+    }
+
+    internal static Task SharedServerOperationsAsync() => InTempAsync(async root =>
+    {
+        var f = await CreateDeleteFixtureAsync(root);
+        var env = f.Env;
+        using var http = new HttpClient(new SyntheticRest());
+        var manager = env.Manager(http);
+        var coordinator = ServerOperations.For(env.Context with { });
+        await manager.RunExclusiveAsync("test", async ct =>
+        {
+            True(coordinator.IsBusy, "same installation used a different coordinator");
+            await ThrowsAsync<InvalidOperationException>(() => CreateDeletion(f).DeleteAsync(1, f.ParkedUid));
+            await ThrowsAsync<InvalidOperationException>(() => env.Backups.RemoveBatchAsync([]));
+            await ThrowsAsync<InvalidOperationException>(() => env.Manager(http).RunExclusiveAsync("duplicate", _ => Task.CompletedTask));
+            var other = CreateEnvironment(Path.Combine(root, "independent"));
+            await other.Manager(http).RunExclusiveAsync("other", _ => Task.CompletedTask);
+        });
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var cleanup = coordinator.MaintainAsync(() => release.Task);
+        using var cancel = new CancellationTokenSource();
+        var pending = coordinator.RunAsync(() => Task.CompletedTask, cancel.Token);
+        True(!pending.IsCompleted, "operation overlapped cleanup");
+        cancel.Cancel();
+        await ThrowsAsync<OperationCanceledException>(() => pending);
+        release.SetResult();
+        await cleanup;
+        await coordinator.RunAsync(() => Task.CompletedTask);
+        True(!manager.IsBusy && Directory.Exists(f.ParkedPath), "failed operation retained gate or touched world");
+    });
 
     internal static async Task RecoveryOwnershipAsync()
     {
@@ -134,13 +190,13 @@ internal static partial class RegressionCases
         await File.WriteAllTextAsync(option, "original");
         using var http = new HttpClient(new SyntheticRest());
         var manager = env.Manager(http);
-        manager.ResolveWorldOptionAsync = _ => Task.FromResult(WorldOptionDecision.BackupAndDisable);
-        manager.ResolveUpdateProtectionAsync = (_, _, _) => Task.FromResult(UpdateProtectionDecision.Cancel);
+        manager.Launcher.ResolveWorldOptionAsync = _ => Task.FromResult(WorldOptionDecision.BackupAndDisable);
+        manager.Launcher.ResolveUpdateProtectionAsync = (_, _, _) => Task.FromResult(UpdateProtectionDecision.Cancel);
         await ThrowsAsync<OperationCanceledException>(() => manager.StartActiveAsync());
         Equal("original", await File.ReadAllTextAsync(option));
         // Change the INI during the version prompt to force a profile-application
         // failure after the rename, without starting a real server process.
-        manager.ResolveUpdateProtectionAsync = async (_, _, _) =>
+        manager.Launcher.ResolveUpdateProtectionAsync = async (_, _, _) =>
         {
             await File.WriteAllTextAsync(context.ServerPaths.SettingsPath, "invalid");
             return UpdateProtectionDecision.StartOnly;
@@ -641,7 +697,7 @@ internal static partial class RegressionCases
                 using var http = new HttpClient(new SyntheticRest());
                 var manager = env.Manager(http);
                 var recovery = new List<Exception>();
-                await manager.RecoverCreateAndStartAsync(
+                await manager.Launcher.RecoverCreateAndStartAsync(
                     1, transactionOld, currentParked, originalRegistry, originalRuntime, originalUser, originalBuildState,
                     recovery, createdProfile: oldWorldAlreadyParked);
 

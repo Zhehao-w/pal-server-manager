@@ -150,7 +150,7 @@ public partial class App : Application
             StartupChoice? startupChoice = null;
             if (!processes.GetSnapshot().IsRunning)
             {
-                var selectorViewModel = new SaveSelectorViewModel(slots, backups, worldSettings, deletion);
+                var selectorViewModel = new SaveSelectorViewModel(slots, backups, worldSettings, deletion, manager);
                 selector = new SaveSelectorWindow(selectorViewModel, worldSettings, slots, discovery, importer, manager, context.ServerPaths.ServerRoot, ShowDataLocationAsync);
                 var selectorChoice = selector.ShowAsync();
                 dataChoice?.Close();

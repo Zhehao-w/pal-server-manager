@@ -150,8 +150,7 @@ public sealed class PortableStateService(AppPaths legacyPaths)
             {
                 ct.ThrowIfCancellationRequested();
                 var from = Path.Combine(Source, file.Name);
-                RejectReparse(from);
-                File.Copy(from, Path.Combine(stage, file.Name), overwrite: false);
+                await CopyNewAsync(from, Path.Combine(stage, file.Name), File.GetLastWriteTimeUtc(from), ct);
             }
             await ValidateAsync(PortablePaths with { LocalStateRoot = stage }, ct);
             if (!Same(original, await ReadSnapshotAsync(stage, ct)) ||
@@ -346,20 +345,12 @@ public sealed class PortableStateService(AppPaths legacyPaths)
 
     private static async Task<Snapshot> ReadSnapshotAsync(string root, CancellationToken ct, bool skipReceipt = false)
     {
-        var dirs = new List<string>();
-        var files = new List<Entry>();
-        foreach (var (path, isDir) in Walk(root))
-        {
-            ct.ThrowIfCancellationRequested();
-            var name = Path.GetRelativePath(root, path);
-            if (isDir) { dirs.Add(name); continue; }
-            if (skipReceipt && PathComparer.Equals(name, ReceiptName)) continue;
-            if (PathComparer.Equals(name, ReceiptName))
-                throw new InvalidOperationException("旧目录已包含便携迁移记录。");
-            await using var stream = File.OpenRead(path);
-            files.Add(new(name, stream.Length, Convert.ToHexString(await SHA256.HashDataAsync(stream, ct))));
-        }
-        return new(dirs.Order(StringComparer.Ordinal).ToArray(), files.OrderBy(file => file.Name, StringComparer.Ordinal).ToArray());
+        var inventory = await InventoryAsync(root, ct, skipReceipt ? ReceiptName : null);
+        if (!skipReceipt && inventory.ContainsKey(ReceiptName))
+            throw new InvalidOperationException("旧目录已包含便携迁移记录。");
+        return new(inventory.Where(x => x.Value.IsDirectory).Select(x => x.Key).Order(StringComparer.Ordinal).ToArray(),
+            inventory.Where(x => !x.Value.IsDirectory).OrderBy(x => x.Key, StringComparer.Ordinal)
+                .Select(x => new Entry(x.Key, x.Value.Length, x.Value.Hash)).ToArray());
     }
 
     private static bool Same(Snapshot? a, Snapshot b, bool ignoreStartupLog = false)

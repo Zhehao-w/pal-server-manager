@@ -17,6 +17,8 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Test release artifact selection
+        run: node .github/scripts/select-build.test.cjs
       - name: Check release version consistency
         shell: pwsh
         run: |

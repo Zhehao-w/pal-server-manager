@@ -54,7 +54,16 @@ public sealed partial class BackupService
         finally { cleanupGate.Release(); }
     }
 
-    public Task CheckRetentionOnStartupAsync() => MaintainAsync(null, null);
+    private Task? _startupMaintenance;
+    public bool IsMaintaining => _startupMaintenance is { IsCompleted: false };
+
+    public Task StartMaintenanceAsync()
+    {
+        lock (_sizeLock) return _startupMaintenance ??= CheckRetentionOnStartupAsync();
+    }
+
+    internal Task CheckRetentionOnStartupAsync() =>
+        ServerOperations.For(context).MaintainAsync(() => MaintainAsync(null, null));
 
     private async Task MaintainAsync(int? slotId, string? createdPath)
     {
@@ -92,7 +101,7 @@ public sealed partial class BackupService
         {
             var drive = new DriveInfo(Path.GetPathRoot(BackupRoot)!);
             var free = drive.AvailableFreeSpace / 1073741824d;
-            var total = await StorageBytesAsync() / 1073741824d;
+            var total = await RecentStorageBytesAsync() / 1073741824d;
             return total >= 10 || free < 5 ? $"备份占用 {total:N1} GB，磁盘剩余 {free:N1} GB。建议检查备份空间。" : null;
         }
         catch (Exception ex) { await log.WriteAsync($"Cannot measure backup storage: {ex.Message}"); return "无法统计备份空间，请检查目录权限。"; }

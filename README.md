@@ -152,6 +152,8 @@ dotnet publish .\PalServerManager.WinUI\PalServerManager.WinUI.csproj -c Release
 
 Release builds use partial trimming and source-generated JSON metadata. Register new serialized types in `ManagerJson`. Run `.\.github\scripts\Test-Package.ps1 -PublishDir .\artifacts\WinUI` to check the single EXE, cold and warm startup, bundled resources and settings round-trip on Windows.
 
+For a version tag, Release reuses the tested Windows executable from a successful main push at the same commit. It waits up to 7½ minutes for pending CI. Missing, cancelled or expired builds trigger a full build and test. A failed CI run or a timeout stops publication.
+
 To run selected tests, append a name filter such as `-- "1.1 REST"` to the test command. A filter matching no tests exits with an error.
 
 Regression tests use disposable synthetic server and state roots. Never point them at a real PalServer installation or a user's LocalAppData. Generated `artifacts/` output is excluded from Git.

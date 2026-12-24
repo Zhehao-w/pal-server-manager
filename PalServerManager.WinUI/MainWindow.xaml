@@ -31,15 +31,8 @@
         <TextBlock x:Name="RefreshTime" Text="{x:Bind ViewModel.UpdatedAt, Mode=OneWay}" Foreground="{StaticResource PalMutedTextBrush}" FontSize="12" VerticalAlignment="Center" />
         <Button AutomationProperties.Name="管理设置" Content="管理设置 ▾" Style="{StaticResource CompactPalButtonStyle}">
           <Button.Flyout>
-            <MenuFlyout>
-              <MenuFlyoutItem Text="服务器设置…" Click="OpenServerSetup_Click" />
-              <MenuFlyoutItem Text="服务器更新…" Click="OpenSteamUpdate_Click" />
-              <MenuFlyoutItem Text="启动参数…" Click="LaunchOptions_Click" />
-              <MenuFlyoutItem Text="服务器诊断…" Click="Diagnostics_Click" />
-              <MenuFlyoutItem Text="备份空间…" Click="BackupSpace_Click" />
+            <MenuFlyout x:Name="SettingsMenu">
               <ToggleMenuFlyoutItem Text="手动关服后退出管理器" IsChecked="{x:Bind ViewModel.ExitAfterStop, Mode=TwoWay}" />
-              <MenuFlyoutItem Text="数据位置…" Click="OpenDataLocation_Click" />
-              <MenuFlyoutItem Text="关于与许可…" Click="About_Click" />
             </MenuFlyout>
           </Button.Flyout>
         </Button>

@@ -1,6 +1,3 @@
-using System.Collections.ObjectModel;
-using CommunityToolkit.Mvvm.ComponentModel;
-using CommunityToolkit.Mvvm.Input;
 using HaoHaoTianTian.PalHR.Models;
 using HaoHaoTianTian.PalHR.Services;
 
@@ -8,32 +5,39 @@ namespace HaoHaoTianTian.PalHR.ViewModels;
 
 public partial class MainViewModel
 {
-    private async Task RefreshAllAsync(CancellationToken cancellationToken)
+    private async Task RefreshStatusAsync(bool full, CancellationToken token)
     {
-        var now = DateTimeOffset.Now;
-        await RefreshProcessAsync(now, cancellationToken);
-        await RefreshDiskAsync(cancellationToken);
-        if (!IsServerRunning || !_hasRestSuccess)
+        await _refreshGate.WaitAsync(token);
+        try
         {
-            try { ServerIdentity = $"{await _rest.GetConfiguredServerNameAsync(cancellationToken)} · 服务器版本待连接"; }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
-            { ServerIdentity = "无法读取服务器名 · 请检查启动配置"; }
-        }
-        if (IsServerRunning)
-        {
-            if (await RefreshInfoAsync(cancellationToken))
+            var now = DateTimeOffset.Now;
+            if (!full && (IsBusy || now < _nextMonitorCycle)) return;
+            var wasRunning = IsServerRunning;
+            await RefreshProcessAsync(now, token);
+            if (full || now >= _nextDisk) await RefreshDiskAsync(token);
+            if (full && (!IsServerRunning || !_monitor.Connected))
             {
-                await RefreshMetricsAsync(cancellationToken);
-                await RefreshPlayersAsync(cancellationToken);
+                try { ServerIdentity = $"{await _rest.GetConfiguredServerNameAsync(token)} · 服务器版本待连接"; }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException)
+                { ServerIdentity = "无法读取服务器名 · 请检查启动配置"; }
             }
+            if (IsServerRunning)
+            {
+                if (await RefreshInfoAsync(token))
+                {
+                    await RefreshPlayersAsync(token);
+                    if (full || now >= _nextMetrics) await RefreshMetricsAsync(token);
+                }
+            }
+            else
+            {
+                ResetStoppedDisplay();
+                if (full || wasRunning) await RefreshRosterAsync(null, PlayerPresenceMode.ServerStopped, now, token);
+            }
+            UpdatedAt = $"更新于 {DateTime.Now:HH:mm:ss}";
+            _nextMonitorCycle = now.AddSeconds(10);
         }
-        else
-        {
-            ResetStoppedDisplay();
-            await RefreshRosterAsync(null, PlayerPresenceMode.ServerStopped, now, cancellationToken);
-        }
-        SetRefreshDeadlines(now);
-        UpdatedAt = $"更新于 {DateTime.Now:HH:mm:ss}";
+        finally { _refreshGate.Release(); }
     }
 
     private async Task RunMonitorAsync(CancellationToken cancellationToken)
@@ -46,30 +50,15 @@ public partial class MainViewModel
                 var now = DateTimeOffset.Now;
                 if (now >= _nextMonitorCycle && !IsBusy)
                 {
-                    _nextMonitorCycle = now.AddSeconds(10);
                     if (recoveringFromFailure)
                     {
                         // Retry the whole initial refresh, including the roster of a
                         // stopped server. Incremental sampling alone may never revisit it.
                         await ReloadAsync(cancellationToken);
-                        if (_infoFailures == 0) StatusMessage = IsServerRunning ? "服务器状态监测已恢复。" : "服务器状态监测已恢复；服务器当前未运行。";
+                        if (!_monitor.IdentityFailed) StatusMessage = IsServerRunning ? "服务器状态监测已恢复。" : "服务器状态监测已恢复；服务器当前未运行。";
                         recoveringFromFailure = false;
                     }
-                    else
-                    {
-                        if (now >= _nextProcess) await RefreshProcessAsync(now, cancellationToken);
-                        if (now >= _nextDisk) await RefreshDiskAsync(cancellationToken);
-                        if (IsServerRunning)
-                        {
-                            if ((now >= _nextPlayers || now >= _nextMetrics) && await RefreshInfoAsync(cancellationToken))
-                            {
-                                if (now >= _nextPlayers) await RefreshPlayersAsync(cancellationToken);
-                                if (now >= _nextMetrics) await RefreshMetricsAsync(cancellationToken);
-                            }
-                        }
-                        else ResetStoppedDisplay();
-                        UpdatedAt = $"更新于 {DateTime.Now:HH:mm:ss}";
-                    }
+                    else await RefreshStatusAsync(full: false, cancellationToken);
                 }
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { break; }
@@ -92,12 +81,13 @@ public partial class MainViewModel
         catch (InvalidOperationException)
         {
             IsServerRunning = false;
+            _monitor.Reset();
             ServerState = "状态未知";
             PowerState = "";
             _shutdown.ResetIdle();
             throw;
         }
-        var wasRunning = IsServerRunning;
+        var changed = !_monitor.SameInstance(snapshot);
         IsServerRunning = snapshot.IsRunning;
         ServerState = snapshot.IsRunning ? "运行中" : "已关闭";
         if (snapshot.IsRunning)
@@ -112,27 +102,13 @@ public partial class MainViewModel
             PowerState = "";
         }
         Memory = snapshot.IsRunning ? $"{snapshot.MemoryMb:N0} MB" : "-";
-        if (_previousProcess is { } previous && _previousProcessAt is { } previousAt && snapshot.IsRunning)
-        {
-            var elapsed = (now - previousAt).TotalSeconds;
-            var cpuDelta = snapshot.TotalCpuSeconds - previous.TotalCpuSeconds;
-            Cpu = elapsed > 0 && cpuDelta >= 0 ? $"{Math.Clamp(cpuDelta / elapsed * 100 / Environment.ProcessorCount, 0, 100):N1}%" : "-";
-        }
-        else Cpu = snapshot.IsRunning ? "采样中" : "-";
+        var cpu = _monitor.SampleCpu(snapshot, now);
+        Cpu = cpu is { } value ? $"{value:N1}%" : snapshot.IsRunning ? "采样中" : "-";
         if (snapshot.StartedAt is { } started) Uptime = FormatDuration(now - started);
-        _previousProcess = snapshot;
-        _previousProcessAt = now;
-        _nextProcess = now.AddSeconds(10);
-
-        if (snapshot.IsRunning && !wasRunning)
+        if (changed)
         {
-            _nextMetrics = _nextPlayers = DateTimeOffset.MinValue;
+            _nextMetrics = DateTimeOffset.MinValue;
             _shutdown.ResetIdle();
-        }
-        else if (!snapshot.IsRunning && wasRunning)
-        {
-            _shutdown.ResetIdle();
-            await RefreshRosterAsync(null, PlayerPresenceMode.ServerStopped, now, cancellationToken);
         }
     }
 
@@ -143,7 +119,7 @@ public partial class MainViewModel
             var registry = _registry ?? throw new InvalidOperationException("请先载入存档。");
             var info = await _rest.RequireWorldAsync(_slots.GetSlot(registry, registry.ActiveSlotId).WorldGuid, cancellationToken);
             ServerIdentity = $"{info.ServerName} · {info.Version}";
-            var recovered = _infoFailures > 0;
+            var recovered = _monitor.IdentityFailed;
             MarkRestSuccess(RestEndpoint.Info);
             if (recovered && StatusMessage.StartsWith("无法确认服务器身份", StringComparison.Ordinal))
                 StatusMessage = "服务器身份已重新确认。";
@@ -199,7 +175,6 @@ public partial class MainViewModel
             MarkRestFailure(RestEndpoint.Players, exception);
             await RefreshRosterAsync(null, PlayerPresenceMode.Unknown, DateTimeOffset.Now, cancellationToken);
         }
-        finally { _nextPlayers = DateTimeOffset.Now.AddSeconds(10); }
     }
 
     private Task RefreshDiskAsync(CancellationToken cancellationToken)
@@ -214,15 +189,13 @@ public partial class MainViewModel
 
     private void MarkRestSuccess(RestEndpoint endpoint)
     {
-        SetFailures(endpoint, 0);
-        _hasRestSuccess = true;
+        _monitor.Succeeded(endpoint);
         UpdateRestState();
     }
 
     private void MarkRestFailure(RestEndpoint endpoint, Exception exception)
     {
-        var failures = GetFailures(endpoint) + 1;
-        SetFailures(endpoint, failures);
+        var failures = _monitor.Failed(endpoint);
         UpdateRestState();
         if (failures >= 2 && !OperationFailed) StatusMessage = $"REST {endpoint} 连续失败：{exception.Message}";
     }
@@ -232,8 +205,7 @@ public partial class MainViewModel
         RestState = "已关闭";
         Fps = FrameTime = Cpu = Memory = Uptime = "-";
         PlayerCount = "-";
-        _infoFailures = _metricsFailures = _playersFailures = 0;
-        _hasRestSuccess = false;
+        _monitor.Reset();
     }
 
     private async Task RefreshRosterAsync(
@@ -262,36 +234,7 @@ public partial class MainViewModel
             : $"在线状态未知 · 存档 {snapshot.SavedCount}";
     }
 
-    private int GetFailures(RestEndpoint endpoint) => endpoint switch
-    {
-        RestEndpoint.Info => _infoFailures,
-        RestEndpoint.Metrics => _metricsFailures,
-        _ => _playersFailures
-    };
-
-    private void SetFailures(RestEndpoint endpoint, int value)
-    {
-        if (endpoint == RestEndpoint.Info) _infoFailures = value;
-        else if (endpoint == RestEndpoint.Metrics) _metricsFailures = value;
-        else _playersFailures = value;
-    }
-
-    private void UpdateRestState()
-    {
-        RestState = _infoFailures >= 2 || _metricsFailures >= 2 || _playersFailures >= 2
-            ? (_hasRestSuccess ? "部分异常" : "异常")
-            : (_hasRestSuccess ? "正常" : "重试中");
-    }
-
-    private void SetRefreshDeadlines(DateTimeOffset now)
-    {
-        _nextProcess = now.AddSeconds(10);
-        _nextMetrics = now.AddSeconds(20);
-        _nextPlayers = now.AddSeconds(10);
-        _nextDisk = now.AddSeconds(60);
-        _nextMonitorCycle = now.AddSeconds(10);
-    }
-
-    private void ForceRefreshDue() =>
-        _nextProcess = _nextMetrics = _nextPlayers = _nextDisk = _nextMonitorCycle = DateTimeOffset.MinValue;
+    private void UpdateRestState() => RestState = _monitor.Degraded
+        ? (_monitor.Connected ? "部分异常" : "异常")
+        : (_monitor.Connected ? "正常" : "重试中");
 }

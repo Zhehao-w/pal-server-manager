@@ -32,7 +32,11 @@ internal static partial class RegressionCases
             return await service.CreatePreUpdateSnapshotAsync(registry, 0, "test");
         }
 
+        var cached = service.RecentStorageBytesAsync();
+        True(ReferenceEquals(cached, service.RecentStorageBytesAsync()), "duplicate storage traversal");
+        Equal(0L, await cached);
         var first = await Snapshot();
+        True(await service.RecentStorageBytesAsync() > 0, "new backup did not invalidate size");
         await Snapshot();
         await Snapshot();
         var latest = await Snapshot();
@@ -43,7 +47,9 @@ internal static partial class RegressionCases
         Equal(2, defaults.Plan(kept, DateTimeOffset.Now.AddDays(91)).Count);
         var one = defaults with { Updates = 1, Rollbacks = 1 };
         await service.SetRetentionAsync(one with { Enabled = false });
-        await service.CheckRetentionOnStartupAsync();
+        var startup = service.StartMaintenanceAsync();
+        True(ReferenceEquals(startup, service.StartMaintenanceAsync()), "duplicate startup cleanup");
+        await startup;
         await Snapshot();
         Equal(4, (await service.StorageAsync()).Count(x => x.Entry.Kind == BackupKind.PreUpdate));
         await service.SetRetentionAsync(one);
@@ -249,7 +255,7 @@ internal static partial class RegressionCases
             await InTempAsync(async root =>
             {
                 var fixture = await CreateRestoreFixtureAsync(root);
-                var backup = FaultyBackup(fixture, (point, path) =>
+                var backup = fixture.Env.WithBackupHooks((point, path) =>
                 {
                     if (point != fault) return;
                     if (point == BackupCheckpoint.AfterCopyBeforeVerify) File.Delete(Path.Combine(path, "Level.sav"));
@@ -264,14 +270,14 @@ internal static partial class RegressionCases
         await InTempAsync(async root =>
         {
             var fixture = await CreateRestoreFixtureAsync(root);
-            var backup = FaultyBackup(fixture, null, (_, _) => false);
+            var backup = fixture.Env.WithBackupHooks(null, (_, _) => false);
             await ThrowsAsync<IOException>(() => backup.RestoreAsync(fixture.Registry, fixture.Native));
             Equal("live", await File.ReadAllTextAsync(Path.Combine(fixture.World, "Level.sav")));
         });
         await InTempAsync(async root =>
         {
             var fixture = await CreateRestoreFixtureAsync(root);
-            var backup = FaultyBackup(fixture, (point, path) =>
+            var backup = fixture.Env.WithBackupHooks((point, path) =>
             {
                 if (point == BackupCheckpoint.AfterCopyBeforeVerify) File.WriteAllText(Path.Combine(path, "Level.sav"), "evil");
             });
@@ -286,7 +292,7 @@ internal static partial class RegressionCases
         {
             var f = await CreateRestoreFixtureAsync(root);
             var late = Path.Combine(f.World, "late.sav");
-            var backup = FaultyBackup(f, (step, _) =>
+            var backup = f.Env.WithBackupHooks((step, _) =>
             {
                 if (step == BackupCheckpoint.BeforeActiveReplace) File.WriteAllText(late, "late");
             });
@@ -299,7 +305,7 @@ internal static partial class RegressionCases
             await InTempAsync(async root =>
             {
                 var fixture = await CreateRestoreFixtureAsync(root); var moves = 0;
-                var backup = FaultyBackup(fixture, (point, _) =>
+                var backup = fixture.Env.WithBackupHooks((point, _) =>
                 {
                     if (point == fault && (point != BackupCheckpoint.DuringRestore || ++moves == 3))
                         throw new IOException("synthetic restore fault");
@@ -315,7 +321,7 @@ internal static partial class RegressionCases
         await InTempAsync(async root =>
         {
             var fixture = await CreateRestoreFixtureAsync(root);
-            var backup = FaultyBackup(fixture, (point, _) =>
+            var backup = fixture.Env.WithBackupHooks((point, _) =>
             {
                 if (point is BackupCheckpoint.DuringRestore or BackupCheckpoint.DuringRecovery) throw new IOException("synthetic unrecoverable fault");
             });
@@ -338,12 +344,11 @@ internal static partial class RegressionCases
             throw new InvalidOperationException("Unexpected path outside fake roots: " + full);
         }
         var requirements = new List<long>();
-        var service = new BackupService(fixture.Env.Context, fixture.Env.Processes, fixture.Env.Slots,
-            fixture.Env.WorldSettings, fixture.Env.Files, fixture.Env.Log,
+        var service = fixture.Env.WithBackupHooks(
             capacityProbe: (_, bytes) => { requirements.Add(bytes); return true; }, volumeIdentity: LogicalVolume);
         await service.ValidateRestoreTargetAsync(fixture.Registry, fixture.Native, default);
         Equal(2, requirements.Count);
-        var constrained = FaultyBackup(fixture, null, (_, bytes) => bytes <= requirements.Max());
+        var constrained = fixture.Env.WithBackupHooks(null, (_, bytes) => bytes <= requirements.Max());
         await ThrowsAsync<IOException>(() => constrained.ValidateRestoreTargetAsync(fixture.Registry, fixture.Native, default));
         var protection = await service.RestoreAsync(fixture.Registry, fixture.Native);
         Equal("back", await File.ReadAllTextAsync(Path.Combine(fixture.World, "Level.sav")));
@@ -353,10 +358,6 @@ internal static partial class RegressionCases
         True(File.Exists(Path.Combine(protection, "manager-manifest.json")), "cross-volume manifest missing");
         True(!File.Exists(fixture.Env.Context.StatePaths.PendingOperationPath), "successful restore retained journal");
     });
-
-    internal static BackupService FaultyBackup(RestoreFixture f, Action<BackupCheckpoint, string>? fault,
-        Func<string, long, bool>? capacity = null) =>
-        new(f.Env.Context, f.Env.Processes, f.Env.Slots, f.Env.WorldSettings, f.Env.Files, f.Env.Log, fault, capacity);
 
     internal static async Task<RestoreFixture> CreateRestoreFixtureAsync(string root)
     {
@@ -383,8 +384,7 @@ internal static partial class RegressionCases
         Directory.Delete(Path.Combine(fixture.World, "Players"), true);
         Directory.Delete(Path.Combine(fixture.Native.Path, "Players"), true);
         Directory.CreateDirectory(Path.Combine(fixture.Native.Path, "Players"));
-        var backups = new BackupService(fixture.Env.Context, fixture.Env.Processes, fixture.Env.Slots,
-            fixture.Env.WorldSettings, fixture.Env.Files, fixture.Env.Log);
+        var backups = fixture.Env.Backups;
         var protection = await backups.RestoreAsync(fixture.Registry, fixture.Native);
         Equal("back", await File.ReadAllTextAsync(Path.Combine(fixture.World, "Level.sav")));
         True(Directory.Exists(Path.Combine(protection, "Players")), "empty player folder missing from protection snapshot");
@@ -392,6 +392,4 @@ internal static partial class RegressionCases
         True(!File.Exists(fixture.Env.Context.StatePaths.PendingOperationPath), "restore journal remains");
     });
 
-    internal static BackupService CreateDeleteBackup(DeleteFixture fixture, Func<string, long, bool>? capacityProbe = null) =>
-        new(fixture.Env.Context, fixture.Env.Processes, fixture.Env.Slots, fixture.Env.WorldSettings, fixture.Env.Files, fixture.Env.Log, capacityProbe: capacityProbe);
 }

@@ -38,7 +38,7 @@ internal static partial class SteamServerDialogs
         dialog.SecondaryButtonText = "启动参数";
         var result = await dialog.ShowAsync();
         if (result == ContentDialogResult.Primary) await ServerConfigurationDialog.ShowAsync(root, manager);
-        if (result == ContentDialogResult.Secondary) await LaunchOptionsAsync(root, server);
+        if (result == ContentDialogResult.Secondary) await LaunchOptionsAsync(root, manager, server);
     }
 
     private static string Disk(string name, string folder)
@@ -51,7 +51,7 @@ internal static partial class SteamServerDialogs
         catch (Exception) { return $"{name} · 无法读取磁盘信息"; }
     }
 
-    internal static async Task LaunchOptionsAsync(XamlRoot root, string server)
+    internal static async Task LaunchOptionsAsync(XamlRoot root, ServerManagerService manager, string server)
     {
         var paths = new ServerPaths(server);
         var body = Body();
@@ -130,6 +130,6 @@ internal static partial class SteamServerDialogs
         };
         Refresh();
         if (await dialog.ShowAsync() == ContentDialogResult.Primary)
-            await SteamServerOptions.SaveEditAsync(paths, original, text);
+            await manager.RunExclusiveAsync("保存启动参数", _ => SteamServerOptions.SaveEditAsync(paths, original, text));
     }
 }

@@ -6,6 +6,8 @@ var tests = new (string Name, Func<Task> Run)[]
     ("per-world retention, daily limits and batch validation", RetentionAsync),
     ("matching snapshot reuse and safe cleanup", SnapshotStorageAsync),
     ("restore rejects mismatched slot and path", WrongRestoreTargetAsync),
+    ("shared server operation coordination", SharedServerOperationsAsync),
+    ("monitor resets process and REST samples", MonitorSamplesAsync),
     ("manager-owned sleep protection, retry and reattach", KeepAwakeLifetimeAsync),
     ("idle shutdown freshness, priority and retry", ShutdownTimingAsync),
     ("create-world rollback authority", CreateWorldRollbackRestoresBothAuthoritiesAsync),

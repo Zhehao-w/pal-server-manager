@@ -15,7 +15,7 @@ public sealed partial class MainWindow : Window
 {
     public MainViewModel ViewModel { get; }
     private readonly StartupChoice? _startupChoice;
-    private readonly Func<XamlRoot, Task> _showDataLocationAsync;
+    private readonly ServerMenu _menu;
     private readonly ServerManagerService _manager;
     private readonly string _serverRoot;
     private readonly SteamUpdateNotice _steamNotice;
@@ -27,10 +27,12 @@ public sealed partial class MainWindow : Window
     {
         ViewModel = viewModel;
         _startupChoice = startupChoice;
-        _showDataLocationAsync = showDataLocationAsync;
         _manager = manager;
         _serverRoot = serverRoot;
         InitializeComponent();
+        _menu = new(() => ViewModel.IsBusy, busy => ViewModel.IsBusy = busy, ViewModel.ShowError, ViewModel.FlushSettingsAsync);
+        _menu.Populate(SettingsMenu, RootGrid, manager, serverRoot, showDataLocationAsync,
+            OpenServerSetup_Click, OpenSteamUpdate_Click, BackupSpace_Click);
         _steamNotice = new SteamUpdateNotice(UpdateBanner, SteamUpdateNoticeButton, serverRoot);
         VersionRun.Text = $"v{App.Version}";
         Title = $"{App.ProductName} · v{App.Version}";
@@ -49,8 +51,8 @@ public sealed partial class MainWindow : Window
             RootGrid.XamlRoot, ViewModel.ActiveSave, backups, running ? RestoreMode.Restart : RestoreMode.Restore);
         ViewModel.ShowWorldSettingsEditorAsync = (session, running) =>
             WorldSettingsEditorDialog.ShowAsync(RootGrid.XamlRoot, session, worldSettings, running, allowRestart: true);
-        manager.ResolveWorldOptionAsync = ShowWorldOptionConflictAsync;
-        manager.ResolveUpdateProtectionAsync = ShowUpdateProtectionAsync;
+        manager.Launcher.ResolveWorldOptionAsync = ShowWorldOptionConflictAsync;
+        manager.Launcher.ResolveUpdateProtectionAsync = ShowUpdateProtectionAsync;
         ViewModel.RequestClose += (_, _) =>
         {
             void CloseOnUiThread()
@@ -83,7 +85,7 @@ public sealed partial class MainWindow : Window
     private async void AppWindow_Closing(AppWindow sender, AppWindowClosingEventArgs args)
     {
         if (_allowClose) return;
-        if (ViewModel.IsBusy)
+        if (ViewModel.IsBusy || _menu.IsOpen || _manager.Backups.IsMaintaining)
         {
             args.Cancel = true;
             ViewModel.StatusMessage = "当前操作尚未完成，请等待完成后再关闭管理器。";
@@ -108,11 +110,9 @@ public sealed partial class MainWindow : Window
         if (_initialized) return;
         _initialized = true;
         _steamNotice.Start(periodic: true);
-        ViewModel.IsBusy = true;
-        try { await SteamServerDialogs.CheckStorageAsync(BackupWarning, _manager.Backups); }
-        finally { ViewModel.IsBusy = false; }
         await ViewModel.InitializeAsync();
         if (_startupChoice is not null) await ViewModel.ExecuteStartupChoiceAsync(_startupChoice);
+        await SteamServerDialogs.CheckStorageAsync(BackupWarning, _manager.Backups);
     }
 
     private Task<bool> ShowConfirmationAsync(string title, string message) =>
@@ -159,7 +159,7 @@ public sealed partial class MainWindow : Window
     }
 
     private async void OpenServerSetup_Click(object sender, RoutedEventArgs e) =>
-        await OpenSettingsAsync(() => DataLocationDialog.OpenSetupAsync(RootGrid.XamlRoot, ViewModel.HasSchedule));
+        await _menu.RunAsync(() => DataLocationDialog.OpenSetupAsync(RootGrid.XamlRoot, ViewModel.HasSchedule));
 
     private async void OpenSteamUpdate_Click(object sender, RoutedEventArgs e)
     {
@@ -172,7 +172,7 @@ public sealed partial class MainWindow : Window
         }
         if (ViewModel.IsBusy) return;
         var start = false;
-        if (!await OpenSettingsAsync(async () =>
+        if (!await _menu.RunAsync(async () =>
         {
             start = await SteamServerDialogs.UpdateAsync(RootGrid.XamlRoot, _serverRoot, _manager, _steamNotice.Refresh);
         })) return;
@@ -180,32 +180,14 @@ public sealed partial class MainWindow : Window
         else await ViewModel.RefreshCommand.ExecuteAsync(null);
     }
 
-    private async void OpenDataLocation_Click(object sender, RoutedEventArgs e) =>
-        await OpenSettingsAsync(() => _showDataLocationAsync(RootGrid.XamlRoot));
-
-    private async Task<bool> OpenSettingsAsync(Func<Task> show)
-    {
-        if (ViewModel.IsBusy) return false;
-        ViewModel.IsBusy = true;
-        try { await ViewModel.FlushSettingsAsync(); await show(); return true; }
-        catch (Exception error) { ViewModel.ShowError($"无法完成设置：{error.Message}"); return false; }
-        finally { ViewModel.IsBusy = false; }
-    }
-
     private async void CheckStartupConfiguration_Click(object sender, RoutedEventArgs e) =>
-        await OpenSettingsAsync(() => ServerConfigurationDialog.ShowAsync(RootGrid.XamlRoot, _manager));
-
-    private async void LaunchOptions_Click(object sender, RoutedEventArgs e) =>
-        await OpenSettingsAsync(() => SteamServerDialogs.LaunchOptionsAsync(RootGrid.XamlRoot, _serverRoot));
+        await _menu.RunAsync(() => ServerConfigurationDialog.ShowAsync(RootGrid.XamlRoot, _manager));
 
     private async void Diagnostics_Click(object sender, RoutedEventArgs e) =>
-        await OpenSettingsAsync(() => SteamServerDialogs.DiagnosticsAsync(RootGrid.XamlRoot, _manager, _serverRoot));
-
-    private async void About_Click(object sender, RoutedEventArgs e) =>
-        await OpenSettingsAsync(() => ManagerDialogs.ShowAboutAsync(RootGrid.XamlRoot));
+        await _menu.RunAsync(() => SteamServerDialogs.DiagnosticsAsync(RootGrid.XamlRoot, _manager, _serverRoot));
 
     private async void BackupSpace_Click(object sender, RoutedEventArgs e) =>
-        await OpenSettingsAsync(() => SteamServerDialogs.BackupSpaceAsync(RootGrid.XamlRoot, _manager.Backups, BackupWarning));
+        await _menu.RunAsync(() => SteamServerDialogs.BackupSpaceAsync(RootGrid.XamlRoot, _manager.Backups, BackupWarning));
 
     public Visibility Running(bool running) => running ? Visibility.Visible : Visibility.Collapsed;
     public Visibility Stopped(bool running) => Running(!running);
@@ -218,7 +200,7 @@ public sealed partial class MainWindow : Window
     private async void ChooseWorld_Click(object sender, RoutedEventArgs e)
     {
         int? id = null;
-        await OpenSettingsAsync(async () =>
+        await _menu.RunAsync(async () =>
         {
             var list = new ListView { MaxHeight = 340, SelectionMode = ListViewSelectionMode.Single };
             foreach (var world in ViewModel.Worlds)

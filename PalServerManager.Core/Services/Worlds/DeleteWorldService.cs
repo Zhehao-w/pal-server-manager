@@ -14,13 +14,10 @@ public sealed class DeleteWorldService(
     Func<bool>? serverRunning = null,
     Action<string>? purge = null)
 {
-    private readonly SemaphoreSlim _gate = new(1, 1);
     private bool IsServerRunning() => serverRunning?.Invoke() ?? processes.GetSnapshot().IsRunning;
 
-    public async Task<string> DeleteAsync(int slotId, string expectedUid, CancellationToken cancellationToken = default)
-    {
-        if (!await _gate.WaitAsync(0, cancellationToken)) throw new InvalidOperationException("另一个删除操作正在进行。");
-        try
+    public Task<string> DeleteAsync(int slotId, string expectedUid, CancellationToken cancellationToken = default) =>
+        ServerOperations.For(context).RunAsync(async () =>
         {
             // Always reload authoritative state. A selection made earlier is not
             // authority to delete after a switch or external state change.
@@ -132,9 +129,8 @@ public sealed class DeleteWorldService(
                     throw new AggregateException($"删除失败且自动恢复未能完全验证；事务记录和保护快照已保留：{snapshot}", new[] { error }.Concat(recoveryErrors));
                 throw;
             }
-        }
-        finally { _gate.Release(); }
-    }
+        }, cancellationToken);
+
 
     private async Task RemoveMetadataAsync(SaveSlotRegistry registry, SaveSlot slot, CancellationToken cancellationToken,
         Action checkRegistry, Action registryCommitted)

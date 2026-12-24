@@ -1,4 +1,4 @@
-using System.Security.Cryptography;
+using static HaoHaoTianTian.PalHR.Services.FileTreeService;
 using System.Text.Json;
 using HaoHaoTianTian.PalHR.Models;
 
@@ -148,14 +148,7 @@ public sealed class SteamSavedMigrationService(AppPaths app, IProgress<string>? 
                 }
 
                 var originalFile = Path.Combine(sourceSaved, relative);
-                await using (var input = new FileStream(originalFile, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, true))
-                await using (var output = new FileStream(destination, FileMode.CreateNew, FileAccess.Write, FileShare.None, 65536, true))
-                {
-                    await input.CopyToAsync(output, cancellationToken);
-                    await output.FlushAsync(cancellationToken);
-                    output.Flush(flushToDisk: true);
-                }
-                File.SetLastWriteTimeUtc(destination, expected.LastWriteTimeUtc);
+                await CopyNewAsync(originalFile, destination, expected.LastWriteTimeUtc, cancellationToken);
                 copied += expected.Length;
                 if (Environment.TickCount64 >= nextReport)
                 {
@@ -206,26 +199,6 @@ public sealed class SteamSavedMigrationService(AppPaths app, IProgress<string>? 
 
     private static bool HasTransactions(ServerPaths paths) => Directory.Exists(paths.SaveRoot) &&
         Directory.EnumerateFileSystemEntries(paths.SaveRoot, ".pal-*", SearchOption.TopDirectoryOnly).Any();
-
-    private sealed record Fingerprint(bool IsDirectory, long Length, string Hash, DateTime LastWriteTimeUtc);
-
-    private static async Task<Dictionary<string, Fingerprint>> InventoryAsync(string root, CancellationToken token)
-    {
-        var result = new Dictionary<string, Fingerprint>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (item, directory) in FileTreeService.Walk(root))
-        {
-            token.ThrowIfCancellationRequested();
-            var relative = Path.GetRelativePath(root, item);
-            if (directory) result.Add(relative, new(true, 0, "", default));
-            else
-            {
-                await using var stream = new FileStream(item, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, true);
-                var hash = Convert.ToHexString(await SHA256.HashDataAsync(stream, token));
-                result.Add(relative, new(false, stream.Length, hash, File.GetLastWriteTimeUtc(item)));
-            }
-        }
-        return result;
-    }
 
     private static void Verify(Dictionary<string, Fingerprint> expected, Dictionary<string, Fingerprint> actual)
     {

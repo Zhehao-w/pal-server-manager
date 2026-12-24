@@ -5,13 +5,32 @@ public sealed class ShutdownScheduler
 {
     private static readonly TimeSpan MaxSampleGap = TimeSpan.FromSeconds(30);
     private DateTimeOffset? _lastEmpty;
+    private static readonly int[] Warnings = [600, 300, 60, 10];
+    private int _nextWarning;
     public DateTimeOffset? IdleDeadline { get; private set; }
     public DateTimeOffset? ScheduledAt { get; private set; }
 
-    public void Schedule(DateTimeOffset? target)
+    public void Schedule(DateTimeOffset? target, DateTimeOffset? now = null)
     {
+        _nextWarning = 0;
+        if (target is { } due && now is { } start) SkipElapsedWarnings((due - start).TotalSeconds);
         ScheduledAt = target;
         ResetIdle();
+    }
+
+    private void SkipElapsedWarnings(double remaining)
+    {
+        while (_nextWarning < Warnings.Length && remaining <= Warnings[_nextWarning]) _nextWarning++;
+    }
+
+    // A stalled UI clock must not broadcast several obsolete countdowns after resuming.
+    public int? TakeWarning(DateTimeOffset now)
+    {
+        if (ScheduledAt is not { } target) return null;
+        var remaining = (target - now).TotalSeconds;
+        var previous = _nextWarning;
+        SkipElapsedWarnings(remaining);
+        return remaining > 0 && previous != _nextWarning ? (int)Math.Ceiling(remaining) : null;
     }
 
     public void ResetIdle() => IdleDeadline = _lastEmpty = null;

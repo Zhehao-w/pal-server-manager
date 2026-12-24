@@ -19,22 +19,14 @@ public partial class MainViewModel : ObservableObject, IDisposable
     private readonly WorldSettingsService _worldSettings;
     private readonly KeepAwakeService _keepAwake;
     private readonly CancellationTokenSource _lifetime = new();
-    private readonly HashSet<int> _scheduleAnnouncements = [];
     private SaveSlotRegistry? _registry;
-    private ServerProcessSnapshot? _previousProcess;
-    private DateTimeOffset? _previousProcessAt;
-    private DateTimeOffset _nextProcess;
+    private readonly ServerMonitor _monitor = new();
+    private readonly SemaphoreSlim _refreshGate = new(1, 1);
     private DateTimeOffset _nextMetrics;
-    private DateTimeOffset _nextPlayers;
     private DateTimeOffset _nextDisk;
     private DateTimeOffset _nextMonitorCycle;
     private DateTimeOffset _nextPlayerDurationUpdate;
     private readonly ShutdownScheduler _shutdown = new();
-    private double? _lastScheduleRemainingSeconds;
-    private int _infoFailures;
-    private int _metricsFailures;
-    private int _playersFailures;
-    private bool _hasRestSuccess;
     private bool _initializingSettings;
     private bool _settingsReady;
     private bool _initialized;
@@ -122,14 +114,13 @@ public partial class MainViewModel : ObservableObject, IDisposable
         try
         {
             await ReloadAsync(token);
-            if (_infoFailures == 0) StatusMessage = IsServerRunning ? "服务器状态已连接。" : "服务器当前未运行。";
+            if (!_monitor.IdentityFailed) StatusMessage = IsServerRunning ? "服务器状态已连接。" : "服务器当前未运行。";
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception exception)
         {
             ShowError($"初始化刷新失败，将自动重试：{exception.Message}");
             RestState = "不可用";
-            ForceRefreshDue();
             _nextMonitorCycle = DateTimeOffset.Now.AddSeconds(1);
         }
         finally
@@ -174,7 +165,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         switch (choice.Mode)
         {
             case StartupMode.Existing when choice.SlotId is { } slotId:
-                await RunOperationAsync($"启动存档 {slotId}", token => _manager.SwitchAndStartAsync(slotId, token));
+                await StartWorldAsync(slotId);
                 break;
             case StartupMode.Create when choice.Tag is { } tag:
                 await RunOperationAsync("创建并启动新存档", token => _manager.CreateAndStartAsync(
@@ -197,7 +188,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         if (IsBusy) return;
         IsBusy = true;
         OperationFailed = false;
-        try { await ReloadAsync(); if (_infoFailures == 0) StatusMessage = "状态已刷新。"; }
+        try { await ReloadAsync(); if (!_monitor.IdentityFailed) StatusMessage = "状态已刷新。"; }
         catch (Exception error) { ShowError($"刷新失败：{error.Message}"); }
         finally { IsBusy = false; }
     }
@@ -209,8 +200,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         await LoadInitialSettingsAsync(token);
         _registry = await _slots.LoadAsync(token);
         UpdateSlotIdentity();
-        ForceRefreshDue();
-        await RefreshAllAsync(token);
+        await RefreshStatusAsync(full: true, token);
     }
 
     [RelayCommand]
@@ -388,5 +378,4 @@ public partial class MainViewModel : ObservableObject, IDisposable
         _lifetime.Dispose();
     }
 
-    private enum RestEndpoint { Info, Metrics, Players }
 }

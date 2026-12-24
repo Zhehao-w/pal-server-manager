@@ -11,17 +11,31 @@ public sealed partial class BackupService
 {
     public string BackupRoot => context.StatePaths.BackupRoot;
 
-    public Task<long> StorageBytesAsync(CancellationToken ct = default) => Task.Run(() =>
+    private readonly Lock _sizeLock = new();
+    private Task<long>? _size;
+    private long _expires;
+
+    // Share the scan between the selector and dashboard. Explicit storage views always refresh.
+    internal Task<long> RecentStorageBytesAsync()
     {
-        if (!Directory.Exists(BackupRoot)) return 0L;
-        long total = 0;
-        foreach (var (path, directory) in Walk(BackupRoot))
+        lock (_sizeLock)
         {
-            ct.ThrowIfCancellationRequested();
-            if (!directory) total += new FileInfo(path).Length;
+            if (_size == null || _size.IsFaulted || Environment.TickCount64 >= _expires)
+            {
+                _size = StorageBytesAsync();
+                _expires = Environment.TickCount64 + 60_000;
+            }
+            return _size;
         }
-        return total;
-    }, ct);
+    }
+
+    private void InvalidateStorage()
+    {
+        lock (_sizeLock) _size = null;
+    }
+
+    public Task<long> StorageBytesAsync(CancellationToken ct = default) =>
+        Task.Run(() => Directory.Exists(BackupRoot) ? DirectoryBytes(BackupRoot, ct) : 0L, ct);
 
     public async Task<List<StoredBackup>> StorageAsync(CancellationToken ct = default)
     {
@@ -76,7 +90,7 @@ public sealed partial class BackupService
                 catch (JsonException) { continue; }
                 if (m is not { SchemaVersion: 1, FilesSha256.Count: > 0 } ||
                     !uid.Equals(m.WorldUid, StringComparison.OrdinalIgnoreCase)) continue;
-                var bytes = Walk(path).Where(x => !x.IsDirectory).Sum(x => new FileInfo(x.Path).Length);
+                var bytes = DirectoryBytes(path);
                 result.Add(new(m.SlotId, $"{m.Label} · 已删除 · {uid}", new BackupEntry(BackupKind.DeletedWorld,
                     "删除恢复副本", name, m.CreatedUtc, m.CreatedUtc.LocalDateTime.ToString("yyyy-MM-dd HH:mm:ss"),
                     CountPlayerSaves(Path.Combine(path, "parked", uid)), bytes / 1048576d, path), true));
@@ -93,12 +107,9 @@ public sealed partial class BackupService
 
     public Task RemoveOldAsync(StoredBackup selected) => RemoveBatchAsync([selected]);
 
-    public async Task RemoveBatchAsync(IReadOnlyList<StoredBackup> selected)
-    {
-        await cleanupGate.WaitAsync();
-        try { await RemoveVerifiedAsync(await slots.LoadAsync(), selected.Distinct().ToArray(), automatic: false); }
-        finally { cleanupGate.Release(); }
-    }
+    public Task RemoveBatchAsync(IReadOnlyList<StoredBackup> selected) =>
+        ServerOperations.For(context).RunAsync(async () =>
+            await RemoveVerifiedAsync(await slots.LoadAsync(), selected.Distinct().ToArray(), automatic: false));
 
     private async Task RemoveVerifiedAsync(SaveSlotRegistry registry, StoredBackup[] selected, bool automatic)
     {
@@ -176,7 +187,8 @@ public sealed partial class BackupService
             foreach (var (path, known) in verified)
             {
                 RequireCleanupAllowed();
-                DeleteKnownTree(path, known);
+                try { DeleteKnownTree(path, known); }
+                finally { InvalidateStorage(); }
                 await log.WriteAsync($"Removed snapshot (automatic={automatic}): {path}");
             }
         });

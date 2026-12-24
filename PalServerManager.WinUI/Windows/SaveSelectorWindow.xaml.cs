@@ -25,7 +25,7 @@ public sealed partial class SaveSelectorWindow : Window
     private readonly ServerManagerService _manager;
     private readonly string _serverRoot;
     private readonly SteamUpdateNotice _steamNotice;
-    private readonly Func<XamlRoot, Task> _showDataLocationAsync;
+    private readonly ServerMenu _menu;
     private IReadOnlyList<WorldObservation> _migrationCandidates = [];
 
     public SaveSelectorViewModel ViewModel { get; }
@@ -41,8 +41,10 @@ public sealed partial class SaveSelectorWindow : Window
         _importer = importer;
         _manager = manager;
         _serverRoot = serverRoot;
-        _showDataLocationAsync = showDataLocationAsync;
         InitializeComponent();
+        _menu = new(() => ViewModel.IsBusy, busy => ViewModel.IsBusy = busy, message => ViewModel.Feedback = message);
+        _menu.Populate(SettingsMenu, RootGrid, manager, serverRoot, showDataLocationAsync,
+            OpenServerSetup_Click, OpenSteamUpdate_Click, BackupSpace_Click);
         _steamNotice = new SteamUpdateNotice(UpdateBanner, SteamUpdateNoticeButton, serverRoot);
         VersionRun.Text = $"v{App.Version}";
         Title = $"{App.ProductName} · 选择存档并启动 · v{App.Version}";
@@ -73,26 +75,14 @@ public sealed partial class SaveSelectorWindow : Window
     }
 
     private async void OpenServerSetup_Click(object sender, RoutedEventArgs e) =>
-        await OpenSettingsAsync(() => DataLocationDialog.OpenSetupAsync(RootGrid.XamlRoot));
+        await _menu.RunAsync(() => DataLocationDialog.OpenSetupAsync(RootGrid.XamlRoot));
 
     private async void OpenSteamUpdate_Click(object sender, RoutedEventArgs e) =>
-        await OpenSettingsAsync(async () =>
+        await _menu.RunAsync(async () =>
         {
             if (await SteamServerDialogs.UpdateAsync(RootGrid.XamlRoot, _serverRoot, _manager, _steamNotice.Refresh))
                 Complete(new StartupChoice(StartupMode.Existing, (await _slots.LoadAsync()).ActiveSlotId));
         });
-
-    private async void ShowDataLocation_Click(object sender, RoutedEventArgs e) =>
-        await OpenSettingsAsync(() => _showDataLocationAsync(RootGrid.XamlRoot));
-
-    private async Task OpenSettingsAsync(Func<Task> show)
-    {
-        if (ViewModel.IsBusy) return;
-        ViewModel.IsBusy = true;
-        try { await show(); }
-        catch (Exception error) { ViewModel.Feedback = $"无法完成设置：{error.Message}"; }
-        finally { ViewModel.IsBusy = false; }
-    }
 
     private void CopyWorldUid_Click(object sender, RoutedEventArgs e)
     {
@@ -101,19 +91,10 @@ public sealed partial class SaveSelectorWindow : Window
     }
 
     private async void CheckStartupConfiguration_Click(object sender, RoutedEventArgs e) =>
-        await OpenSettingsAsync(() => ServerConfigurationDialog.ShowAsync(RootGrid.XamlRoot, _manager));
-
-    private async void LaunchOptions_Click(object sender, RoutedEventArgs e) =>
-        await OpenSettingsAsync(() => SteamServerDialogs.LaunchOptionsAsync(RootGrid.XamlRoot, _serverRoot));
-
-    private async void Diagnostics_Click(object sender, RoutedEventArgs e) =>
-        await OpenSettingsAsync(() => SteamServerDialogs.DiagnosticsAsync(RootGrid.XamlRoot, _manager, _serverRoot));
-
-    private async void About_Click(object sender, RoutedEventArgs e) =>
-        await OpenSettingsAsync(() => ManagerDialogs.ShowAboutAsync(RootGrid.XamlRoot));
+        await _menu.RunAsync(() => ServerConfigurationDialog.ShowAsync(RootGrid.XamlRoot, _manager));
 
     private async void BackupSpace_Click(object sender, RoutedEventArgs e) =>
-        await OpenSettingsAsync(() => SteamServerDialogs.BackupSpaceAsync(RootGrid.XamlRoot, _manager.Backups, BackupWarning));
+        await _menu.RunAsync(() => SteamServerDialogs.BackupSpaceAsync(RootGrid.XamlRoot, _manager.Backups, BackupWarning));
 
     public Task<StartupChoice?> ShowAsync()
     {
@@ -129,7 +110,7 @@ public sealed partial class SaveSelectorWindow : Window
 
     private void SaveSelectorWindow_Closing(AppWindow sender, AppWindowClosingEventArgs args)
     {
-        if (!ViewModel.IsBusy) return;
+        if (_completed || (!ViewModel.IsBusy && !_menu.IsOpen && !_manager.Backups.IsMaintaining)) return;
         args.Cancel = true;
         ViewModel.Feedback = "存档操作正在进行，请等待完成后再关闭窗口。";
     }
@@ -139,10 +120,8 @@ public sealed partial class SaveSelectorWindow : Window
         if (_initialized) return;
         _initialized = true;
         _steamNotice.Start(periodic: false);
-        ViewModel.IsBusy = true;
-        try { await SteamServerDialogs.CheckStorageAsync(BackupWarning, _manager.Backups); }
-        finally { ViewModel.IsBusy = false; }
         await ViewModel.InitializeAsync();
+        _ = SteamServerDialogs.CheckStorageAsync(BackupWarning, _manager.Backups);
         try { await RefreshMigrationNoticeAsync(); }
         catch (Exception error)
         {
