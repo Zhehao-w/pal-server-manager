@@ -13,8 +13,10 @@ public sealed partial class SaveSlotService(PalContext context, ServerProcessSer
             throw new InvalidOperationException("管理状态缺少 SaveSlots.json；请先从服务器设置中接入现有世界，不能自动重建登记。");
         try
         {
-            await using var stream = new FileStream(context.StatePaths.RegistryPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite, 4096, true);
-            var registry = await JsonSerializer.DeserializeAsync(stream, ManagerJson.Default.SaveSlotRegistry, cancellationToken) ?? throw new InvalidOperationException("SaveSlots.json 为空。 ");
+            var bytes = await File.ReadAllBytesAsync(context.StatePaths.RegistryPath, cancellationToken);
+            var registry = JsonSerializer.Deserialize(bytes, ManagerJson.Default.SaveSlotRegistry)
+                ?? throw new InvalidOperationException("SaveSlots.json 为空。");
+            registry.Revision = bytes;
             ValidateRegistry(registry);
             return registry;
         }
@@ -24,12 +26,24 @@ public sealed partial class SaveSlotService(PalContext context, ServerProcessSer
         }
     }
 
+    internal void RequireRevision(byte[] expected)
+    {
+        if (!expected.AsSpan().SequenceEqual(File.ReadAllBytes(context.StatePaths.RegistryPath)))
+            throw new InvalidOperationException("存档登记已由其他程序修改，请刷新后重新操作。");
+    }
+
     public async Task SaveAsync(SaveSlotRegistry registry, CancellationToken cancellationToken = default, Action? beforeCommit = null)
     {
         ValidateRegistry(registry);
         var bytes = JsonSerializer.SerializeToUtf8Bytes(registry, ManagerJson.Default.SaveSlotRegistry);
+        var expected = registry.Revision;
         await files.WriteBytesAsync(context.StatePaths.RegistryPath, bytes, keepPrevious: true,
-            cancellationToken: cancellationToken, beforeCommit: beforeCommit);
+            cancellationToken: cancellationToken, beforeCommit: () =>
+            {
+                beforeCommit?.Invoke();
+                if (expected != null) RequireRevision(expected);
+            });
+        registry.Revision = bytes;
     }
 
     public async Task<long> WorldBytesAsync(int id, string expectedUid, CancellationToken ct = default)
@@ -112,6 +126,7 @@ public sealed partial class SaveSlotService(PalContext context, ServerProcessSer
     public async Task<SaveSlotRegistry> SwitchAsync(SaveSlotRegistry registry, int targetSlotId, CancellationToken cancellationToken = default)
     {
         if (processes.GetSnapshot().IsRunning) throw new InvalidOperationException("切换存档前必须先关闭服务器。 ");
+        if (registry.Revision is { } revision) RequireRevision(revision);
         var currentId = registry.ActiveSlotId;
         var target = GetSlot(registry, targetSlotId);
         ValidateSlot(registry, targetSlotId);
@@ -153,21 +168,9 @@ public sealed partial class SaveSlotService(PalContext context, ServerProcessSer
         try
         {
             await SetWorldGuidAsync(target.WorldGuid, cancellationToken);
+            registry.ActiveSlotId = targetSlotId;
+            await SaveAsync(registry, cancellationToken);
         }
-        catch
-        {
-            await Task.Run(() =>
-            {
-                Directory.Move(context.ServerPaths.ActivePath, temporary);
-                Directory.Move(currentParked, context.ServerPaths.ActivePath);
-                Directory.Move(temporary, targetPath);
-            }, CancellationToken.None);
-            await SetWorldGuidAsync(current.WorldGuid, CancellationToken.None);
-            throw;
-        }
-
-        registry.ActiveSlotId = targetSlotId;
-        try { await SaveAsync(registry, cancellationToken); }
         catch
         {
             registry.ActiveSlotId = currentId;

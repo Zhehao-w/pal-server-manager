@@ -76,6 +76,15 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
         var failedPayload = PathSafety.RequireInside(context.ServerPaths.SaveRoot, Path.Combine(context.ServerPaths.SaveRoot, $".pal-restore-failed-{token}"));
         Dictionary<string, string>? changedOriginal = null;
         var protectedHashes = PayloadHashes(protectionPath);
+        var incoming = PayloadHashes(sourcePath);
+        byte[]? installedProfile = null;
+        void RequireProfile(byte[]? expected)
+        {
+            PathSafety.RejectReparse(profilePath);
+            if (expected == null ? File.Exists(profilePath) :
+                !File.Exists(profilePath) || !expected.AsSpan().SequenceEqual(File.ReadAllBytes(profilePath)))
+                throw new InvalidOperationException("回档期间世界设置已由外部修改，已保留。");
+        }
         var movedOriginal = new List<string>();
         var installed = new List<string>();
         var journal = new OperationJournalService(context, files);
@@ -89,7 +98,7 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
             Directory.CreateDirectory(candidate);
             CopyPayload(sourcePath, candidate, cancellationToken);
             checkpoint?.Invoke(BackupCheckpoint.AfterCopyBeforeVerify, candidate);
-            VerifyPayload(sourcePath, candidate);
+            RequireTree(candidate, incoming);
             if (manifest is not null) ValidateManifestPayload(manifest, candidate);
             VerifyPayload(worldPath, protectionPath);
             await journal.WriteAsync(operation, "CandidateVerified", cancellationToken);
@@ -120,9 +129,15 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
                 installed.Add(name);
                 checkpoint?.Invoke(BackupCheckpoint.DuringRestore, name);
             }
-            VerifyPayload(sourcePath, worldPath);
+            if (!HashMapsEqual(incoming, PayloadHashes(worldPath)))
+                throw new InvalidOperationException("回档期间存档内容已变化。");
             if (profile is not null)
-                await worldSettings.WritePreparedProfileSnapshotAsync(slots.GetSlot(registry, registry.ActiveSlotId), profile, cancellationToken);
+            {
+                var bytes = JsonSerializer.SerializeToUtf8Bytes(profile, ManagerJson.Default.WorldSettingsProfile);
+                await files.WriteBytesAsync(profilePath, bytes, keepPrevious: true, cancellationToken: cancellationToken,
+                    beforeCommit: () => RequireProfile(originalProfile));
+                installedProfile = bytes;
+            }
             await new PalServerBuildService(context, files).InvalidateAsync(worldGuid, cancellationToken);
             await journal.WriteAsync(operation, "WorldVerified", cancellationToken);
         }
@@ -140,14 +155,15 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
                 if (changedOriginal is null) VerifyPayload(protectionPath, worldPath);
                 else if (!HashMapsEqual(changedOriginal, PayloadHashes(worldPath)))
                     throw new IOException("恢复暂存世界时文件再次发生变化。");
-                if (backup.RestoreWorldSettings && installed.Count > 0)
+                if (installedProfile != null)
                 {
-                    if (originalProfile is null) { if (File.Exists(profilePath)) File.Delete(profilePath); }
-                    else await files.WriteBytesAsync(profilePath, originalProfile, keepPrevious: true, cancellationToken: CancellationToken.None);
+                    if (originalProfile == null) worldSettings.RemoveCreatedProfile(registry.ActiveSlotId, installedProfile);
+                    else await files.WriteBytesAsync(profilePath, originalProfile, keepPrevious: true,
+                        beforeCommit: () => RequireProfile(installedProfile));
                 }
-                if (Directory.Exists(candidate)) Directory.Delete(candidate, true);
-                if (Directory.Exists(oldPayload)) Directory.Delete(oldPayload, true);
-                if (Directory.Exists(failedPayload)) Directory.Delete(failedPayload, true);
+                foreach (var folder in new[] { failedPayload, candidate }.Where(Directory.Exists))
+                    DeleteVerifiedTree(folder, incoming, partial: true);
+                if (Directory.Exists(oldPayload)) Directory.Delete(oldPayload);
                 journal.Complete();
                 await log.WriteAsync($"Restore failed; original world verified and recovered. Protection snapshot: {protectionPath}", CancellationToken.None);
                 throw new InvalidOperationException($"回档失败，原存档已恢复：{restoreError.Message}", restoreError);
@@ -156,16 +172,13 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
             catch (Exception recoveryError)
             {
                 await log.WriteAsync($"Restore and recovery failed; journal and staging preserved: {recoveryError.Message}", CancellationToken.None);
-                throw new AggregateException("回档与自动恢复均失败，事务记录和临时目录已保留；禁止启动服务器。", restoreError, recoveryError);
+                throw new AggregateException("回档失败，无法确认全部恢复数据，已保留事务记录和临时目录；请核查后再启动服务器。", restoreError, recoveryError);
             }
         }
         // Cleanup is deliberately outside the rollback catch. A cleanup failure must
         // never attempt recovery from a partly deleted old-payload directory.
-        Directory.Delete(candidate, true);
-        RejectReparsePoints(oldPayload);
-        if (!HashMapsEqual(protectedHashes, HashDirectory(oldPayload)))
-            throw new InvalidOperationException("原世界暂存目录已变化，保留事务及目录供核查。");
-        DeleteKnownTree(oldPayload, protectedHashes.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase));
+        Directory.Delete(candidate);
+        DeleteVerifiedTree(oldPayload, protectedHashes);
         journal.Complete();
         await MaintainAsync(registry.ActiveSlotId, protectionPath);
         await log.WriteAsync($"Save {registry.ActiveSlotId} was restored successfully. Existing WorldOption files and native backup history were preserved.", cancellationToken);
@@ -302,12 +315,9 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
 
     private static Dictionary<string, string> HashDeleteSnapshot(string root)
     {
-        var map = HashDirectory(Path.Combine(root, "parked")).ToDictionary(pair => "parked/" + pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase);
         var metadata = Path.Combine(root, "metadata");
-        if (Directory.Exists(metadata))
-            foreach (var path in Directory.EnumerateFiles(metadata, "*", SearchOption.TopDirectoryOnly))
-                map["metadata/" + Path.GetFileName(path)] = HashFile(path);
-        return map;
+        return HashDeleteSources(Path.Combine(root, "parked"),
+            Directory.Exists(metadata) ? Directory.EnumerateFiles(metadata) : []);
     }
 
     private async Task<string> CreateVerifiedSnapshotAsync(SaveSlotRegistry registry, int slotId, string worldPath,

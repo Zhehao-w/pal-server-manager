@@ -5,20 +5,6 @@ using HaoHaoTianTian.PalHR.Services;
 
 internal static partial class RegressionCases
 {
-    internal static Task WrongRestoreTargetAsync() => InTempAsync(async root =>
-    {
-        var (env, registry, world, entry) = await CreateRestoreFixtureAsync(root);
-        Directory.CreateDirectory(env.Context.ServerPaths.ConfigRoot);
-        await File.WriteAllTextAsync(env.Context.ServerPaths.UserSettingsPath, $"DedicatedServerName={registry.Slots[0].WorldGuid}");
-        using var http = new HttpClient(new SyntheticRest());
-        var manager = env.Manager(http);
-        var before = SnapshotFiles(world);
-        await ThrowsAsync<InvalidOperationException>(() => manager.RestoreBackupAsync(1, entry, false));
-        await ThrowsAsync<InvalidOperationException>(() => manager.RestoreBackupAsync(0, entry with { Path = root }, false));
-        EqualFileSnapshots(before, SnapshotFiles(world));
-        True(!File.Exists(env.Context.StatePaths.PendingOperationPath), "wrong target started a transaction");
-    });
-
     internal static Task RetentionAsync() => InTempAsync(async root =>
     {
         var (env, registry, _, native) = await CreateRestoreFixtureAsync(root);
@@ -113,22 +99,6 @@ internal static partial class RegressionCases
         True(!Directory.Exists(first.Path) && Directory.Exists(latest.Path), "wrong snapshot cleaned");
     });
 
-    internal static Task DpsRollbackAsync() => InTempAsync(async root =>
-    {
-        var (env, registry, world, entry) = await CreateRestoreFixtureAsync(root);
-        var uid = registry.Slots[0].WorldGuid;
-        var backupService = env.Backups;
-        var expectedDps = await File.ReadAllBytesAsync(Path.Combine(entry.Path, "Players", "P1_dps.sav"));
-        Equal("1", (await env.Slots.GetDisplaysAsync(registry))[0].Players);
-        Equal(1, entry.PlayerCount);
-        var builds = new PalServerBuildService(env.Context, env.Files);
-        await builds.MarkSuccessfulAsync(registry.Slots[0], "current");
-        await backupService.RestoreAsync(registry, entry);
-        True(await builds.NeedsProtectionAsync(uid, "current"), "restore retained build acceptance");
-        var restoredDps = await File.ReadAllBytesAsync(Path.Combine(world, "Players", "P1_dps.sav"));
-        True(expectedDps.SequenceEqual(restoredDps), "DPS bytes changed during rollback");
-    });
-
     internal static Task SnapshotManifestAsync() => InTempAsync(async root =>
     {
         var env = CreateEnvironment(root); var uid = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
@@ -170,6 +140,8 @@ internal static partial class RegressionCases
         await File.WriteAllTextAsync(Path.Combine(snapshot.Path, "Level.sav"), "corrupt but nonempty");
         using var http = new HttpClient(new SyntheticRest());
         var manager = env.Manager(http);
+        await ThrowsAsync<InvalidOperationException>(() => manager.RestoreBackupAsync(1, native, false));
+        await ThrowsAsync<InvalidOperationException>(() => manager.RestoreBackupAsync(0, native with { Path = root }, false));
         await ThrowsAsync<InvalidOperationException>(() => manager.RestoreBackupAsync(slot.Id, snapshot, false));
         // A snapshot changed after preflight is also rejected by the restore entry point.
         await ThrowsAsync<InvalidOperationException>(() => env.Backups.RestoreAsync(registry, snapshot));
@@ -300,6 +272,22 @@ internal static partial class RegressionCases
             Equal("late", File.ReadAllText(late));
             Equal("live", File.ReadAllText(Path.Combine(f.World, "Level.sav")));
         });
+        await InTempAsync(async root =>
+        {
+            var f = await CreateRestoreFixtureAsync(root);
+            var level = Path.Combine(f.World, "Level.sav");
+            var backup = f.Env.WithBackupHooks((step, _) =>
+            {
+                if (step != BackupCheckpoint.DuringRestore || !File.Exists(level) || File.ReadAllText(level) != "back") return;
+                File.WriteAllText(level, "external");
+                throw new IOException("synthetic failure");
+            });
+            await ThrowsAsync<AggregateException>(() => backup.RestoreAsync(f.Registry, f.Native));
+            Equal("live", File.ReadAllText(level));
+            var failed = Directory.GetDirectories(f.Env.Context.ServerPaths.SaveRoot, ".pal-restore-failed-*").Single();
+            Equal("external", File.ReadAllText(Path.Combine(failed, "Level.sav")));
+            True(File.Exists(f.Env.Context.StatePaths.PendingOperationPath), "restore lost recovery record");
+        });
         foreach (var fault in new[] { BackupCheckpoint.BeforeActiveReplace, BackupCheckpoint.DuringRestore })
         {
             await InTempAsync(async root =>
@@ -350,7 +338,13 @@ internal static partial class RegressionCases
         Equal(2, requirements.Count);
         var constrained = fixture.Env.WithBackupHooks(null, (_, bytes) => bytes <= requirements.Max());
         await ThrowsAsync<IOException>(() => constrained.ValidateRestoreTargetAsync(fixture.Registry, fixture.Native, default));
+        Equal("1", (await fixture.Env.Slots.GetDisplaysAsync(fixture.Registry))[0].Players);
+        Equal(1, fixture.Native.PlayerCount);
+        var builds = new PalServerBuildService(fixture.Env.Context, fixture.Env.Files);
+        var slot = fixture.Registry.Slots[0];
+        await builds.MarkSuccessfulAsync(slot, "current");
         var protection = await service.RestoreAsync(fixture.Registry, fixture.Native);
+        True(await builds.NeedsProtectionAsync(slot.WorldGuid, "current"), "restore retained build acceptance");
         Equal("back", await File.ReadAllTextAsync(Path.Combine(fixture.World, "Level.sav")));
         True((await File.ReadAllBytesAsync(Path.Combine(fixture.World, "Players", "P1_dps.sav")))
             .SequenceEqual(new byte[] { 7, 8, 9 }), "DPS did not survive cross-volume restore");

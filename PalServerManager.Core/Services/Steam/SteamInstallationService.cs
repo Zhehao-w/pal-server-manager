@@ -16,7 +16,7 @@ public sealed class SteamInstallationService(AppPaths app, ServerRegistryService
         tools = ExplicitRoot(tools);
         game = ExplicitRoot(game);
         var paths = new ServerPaths(game);
-        SteamServerOptions.Parse(args);
+        if (!resume) SteamServerOptions.Parse(args);
         ValidateDestination(tools, game, app, source);
         if (!resume && recover is null && Directory.Exists(paths.SavedRoot) && Directory.EnumerateFileSystemEntries(paths.SavedRoot).Any())
             throw new InvalidOperationException("目标已有存档或配置，不会覆盖。若已完成复制，请使用「重新定位」。");

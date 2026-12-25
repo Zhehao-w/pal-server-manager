@@ -86,21 +86,24 @@ public partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty] public partial double IdleShutdownMinutes { get; set; } = 15;
     [ObservableProperty] public partial bool IdleShutdownPowerOff { get; set; }
     [ObservableProperty] public partial string AutomationSummary { get; set; } = "正在读取自动关服设置…";
-    [ObservableProperty] public partial bool OperationFailed { get; set; }
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(ErrorMessage), nameof(HasError))]
+    public partial string OperationError { get; set; } = "";
+    [ObservableProperty, NotifyPropertyChangedFor(nameof(ErrorMessage), nameof(HasError))]
+    public partial string MonitorError { get; set; } = "";
+    public string ErrorMessage => OperationError.Length > 0 ? OperationError : MonitorError;
+    public bool HasError => ErrorMessage.Length > 0;
     private DateTimeOffset _clearStatusAt;
-    partial void OnStatusMessageChanged(string value)
-    {
-        OperationFailed = false;
-        _clearStatusAt = DateTimeOffset.Now.AddSeconds(8);
-    }
-
+    partial void OnStatusMessageChanged(string value) => _clearStatusAt = DateTimeOffset.Now.AddSeconds(8);
     internal void ShowError(string message)
     {
-        StatusMessage = message;
-        OperationFailed = true;
+        StatusMessage = "";
+        OperationError = message;
     }
 
-    public bool Available => !IsBusy && !ShutdownPending;
+    private bool Operating => IsBusy || _manager.IsBusy;
+    [NotifyPropertyChangedFor(nameof(Available), nameof(CanOperate))]
+    [ObservableProperty] public partial bool EditingWorld { get; set; }
+    public bool Available => !IsBusy && !EditingWorld && !ShutdownPending;
     public bool CanOperate => Available && IsServerRunning;
     [NotifyPropertyChangedFor(nameof(Available), nameof(CanOperate))]
     [ObservableProperty] public partial bool IsBusy { get; set; }
@@ -124,7 +127,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (Exception exception)
         {
-            ShowError($"初始化刷新失败，将自动重试：{exception.Message}");
+            MonitorError = $"初始化刷新失败，将自动重试：{exception.Message}";
             RestState = "不可用";
             _nextMonitorCycle = DateTimeOffset.Now.AddSeconds(1);
         }
@@ -192,7 +195,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     {
         if (IsBusy) return;
         IsBusy = true;
-        OperationFailed = false;
+        OperationError = "";
         try { await ReloadAsync(); if (!_monitor.IdentityFailed) StatusMessage = "状态已刷新。"; }
         catch (Exception error) { ShowError($"刷新失败：{error.Message}"); }
         finally { IsBusy = false; }
@@ -266,8 +269,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
     [RelayCommand]
     private async Task EditWorldSettingsAsync()
     {
-        if (IsBusy || _registry is null || ShowWorldSettingsEditorAsync is null) return;
-        IsBusy = true;
+        if (!Available || _registry is null || ShowWorldSettingsEditorAsync is null) return;
+        EditingWorld = true;
         try
         {
             var slot = _slots.GetSlot(_registry, _registry.ActiveSlotId);
@@ -276,6 +279,8 @@ public partial class MainViewModel : ObservableObject, IDisposable
             if (result is null) return;
             if (result.RestartRequested && IsServerRunning &&
                 (ConfirmAsync is null || !await ConfirmAsync("保存世界设置并重启", $"将先保存当前存档 {ActiveSave}，全服广播后正常关服，再应用新设置并启动。\n\n当前在线玩家：{PlayerCount}\n\n继续吗？"))) return;
+            if (Operating || _manager.ShutdownSeconds > 0)
+                throw new InvalidOperationException("正在执行服务器操作或关机，未保存修改。");
             await _manager.RunExclusiveAsync("保存世界设置", async ct =>
             {
                 var current = await _slots.LoadAsync(ct);
@@ -286,7 +291,6 @@ public partial class MainViewModel : ObservableObject, IDisposable
             if (result.RestartRequested && IsServerRunning)
             {
                 ClearSchedule();
-                IsBusy = false;
                 await RunOperationAsync("应用世界设置并重启服务器", token => _manager.RestartAsync(token));
             }
             else
@@ -297,7 +301,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
             }
         }
         catch (Exception exception) { ShowError($"世界设置操作失败：{exception.Message}"); }
-        finally { IsBusy = false; }
+        finally { EditingWorld = false; }
     }
 
     private async Task<bool> RunOperationAsync(string description, Func<CancellationToken, Task> operation, bool refreshAfterOperation = true)
@@ -305,7 +309,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
         if (IsBusy) return false;
         if (_manager.ShutdownSeconds > 0) { ShowError("请先取消 Windows 关机。"); return false; }
         IsBusy = true;
-        OperationFailed = false;
+        OperationError = "";
         StatusMessage = $"{description}，请稍候…";
         var succeeded = false;
         try
@@ -323,7 +327,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
             try { if (refreshAfterOperation && !_lifetime.IsCancellationRequested) await ReloadAsync(); }
             catch (Exception error)
             {
-                ShowError(StatusMessage + $" 刷新失败：{error.Message}");
+                ShowError((HasError ? ErrorMessage : StatusMessage) + $" 刷新失败：{error.Message}");
             }
             finally { IsBusy = false; }
         }

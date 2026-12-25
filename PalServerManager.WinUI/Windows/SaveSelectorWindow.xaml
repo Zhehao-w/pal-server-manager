@@ -38,7 +38,7 @@
           <Grid>
             <TextBlock Text="选择存档" FontSize="23" FontWeight="SemiBold" />
             <Button x:Name="UpdateStatus" HorizontalAlignment="Right" Content="检查更新" Click="RetryUpdate_Click"
-                    Style="{StaticResource CompactPalButtonStyle}" ToolTipService.ToolTip="重新检查 SteamCMD 更新"/>
+                    Style="{StaticResource CompactPalButtonStyle}" ToolTipService.ToolTip="查看安装与更新操作，或重新检查版本"/>
           </Grid>
           <TextBlock Text="双击世界即可启动。回档仅适用于标记为「当前」的世界。" Foreground="{StaticResource PalMutedTextBrush}" FontSize="12" />
           <InfoBar x:Name="BackupWarning" IsOpen="False" Severity="Warning" IsClosable="True">

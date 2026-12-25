@@ -174,10 +174,12 @@ public sealed class SteamCmdProvider
         return ReadRecord(Root(serverRoot)) is { } record ? ExpandPath(record.Tool) : null;
     }
 
+    public bool ToolReady(string root, string? cmd) => cmd != null && IsApproved(root, cmd) && File.Exists(Exe(cmd));
+
     public async Task RequireApprovedToolAsync(string root, string cmd, CancellationToken ct)
     {
         if (GetSteamCmdRoot(root) is not { } current || !PathSafety.PathsEqual(current, cmd) ||
-            !IsApproved(root, cmd) || !File.Exists(Exe(cmd)))
+            !ToolReady(root, cmd))
             throw new InvalidOperationException("请先在服务器设置中重新定位并确认 SteamCMD。");
         if (_simulate is null) await VerifyValveAsync(Exe(cmd), ct);
     }
@@ -303,7 +305,7 @@ public sealed class SteamCmdProvider
         try
         {
             var installed = InspectInstallation(root);
-            if (!IsApproved(root, cmd) || IsUpdatePending(root) || !File.Exists(Exe(cmd)) || GetSteamCmdRoot(root) is not { } bound || !PathSafety.PathsEqual(bound, cmd)) return new(installed.BuildId, null, null);
+            if (!ToolReady(root, cmd) || IsUpdatePending(root) || GetSteamCmdRoot(root) is not { } bound || !PathSafety.PathsEqual(bound, cmd)) return new(installed.BuildId, null, null);
             string? available;
             try
             {

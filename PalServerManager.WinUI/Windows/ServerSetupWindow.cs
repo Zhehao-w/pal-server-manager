@@ -193,7 +193,6 @@ public sealed class ServerSetupWindow : Window
         };
         dataLocation.Click += async (_, _) => await RunAsync(() => showDataLocationAsync(root.XamlRoot));
         _refresh.Click += async (_, _) => await RunAsync(AssessSelectedAsync);
-        string? CurrentPath() => SelectedServer()?.ServerRoot ?? _pendingRoot;
         install.Click += async (_, _) => await RunAsync(async () =>
         {
             var installed = await SteamServerDialogs.InstallAsync(this, root.XamlRoot, _appPaths, _registry, null, false);
@@ -202,32 +201,14 @@ public sealed class ServerSetupWindow : Window
             if (_document.Servers.Count == 0) await SelectPendingAsync(exe);
             else await RegisterAsync(exe);
         });
-        _tool.Click += async (_, _) => await RunAsync(async () =>
-        {
-            var game = CurrentPath();
-            await SteamServerDialogs.ManageToolAsync(this, root.XamlRoot, _appPaths, _registry,
-                game is not null && SteamCmdProvider.HasBinding(game) ? game : null);
-            await AssessSelectedAsync();
-        });
+        _tool.Click += async (_, _) => await RunAsync(ManageToolAsync);
         _initialize.Click += async (_, _) => await RunAsync(async () =>
         {
             if (CurrentPath() is not { } path) return;
             await SteamServerDialogs.InitializeAsync(root.XamlRoot, _appPaths, path);
             await AssessSelectedAsync();
         });
-        _steamAction.Click += async (_, _) => await RunAsync(async () =>
-        {
-            if (CurrentPath() is not { } path) return;
-            var selected = SelectedServer();
-            var server = selected ?? RegisteredServer.Create("Steam 服务器", path);
-            var retry = SteamCmdProvider.IsUpdatePending(path);
-            var installed = await SteamServerDialogs.InstallAsync(this, root.XamlRoot, _appPaths, _registry,
-                retry ? null : server, selected is not null, retry ? server : null);
-            if (installed is null) return;
-            if (selected is null) await SelectPendingAsync(new ServerPaths(installed).ServerExe);
-            else await RefreshAsync();
-            _feedback.Text = retry ? "下载已恢复，服务器仍关闭。" : "存档和配置已验证，请使用新目录开服。";
-        });
+        _steamAction.Click += async (_, _) => await RunAsync(MigrateOrRetryAsync);
         _checkConfig.Click += async (_, _) => await RunAsync(async () =>
         {
             var serverRoot = SelectedServer()?.ServerRoot ?? _pendingRoot;
@@ -267,6 +248,30 @@ public sealed class ServerSetupWindow : Window
         });
     }
 
+    private string? CurrentPath() => SelectedServer()?.ServerRoot ?? _pendingRoot;
+
+    private async Task ManageToolAsync()
+    {
+        var game = CurrentPath();
+        await SteamServerDialogs.ManageToolAsync(this, _panel.XamlRoot, _appPaths, _registry,
+            game is not null && SteamCmdProvider.HasBinding(game) ? game : null);
+        await AssessSelectedAsync();
+    }
+
+    private async Task MigrateOrRetryAsync()
+    {
+        if (CurrentPath() is not { } path) return;
+        var selected = SelectedServer();
+        var server = selected ?? RegisteredServer.Create("Steam 服务器", path);
+        var retry = SteamCmdProvider.IsUpdatePending(path);
+        var installed = await SteamServerDialogs.InstallAsync(this, _panel.XamlRoot, _appPaths, _registry,
+            retry ? null : server, selected is not null, retry ? server : null);
+        if (installed is null) return;
+        if (selected is null) await SelectPendingAsync(new ServerPaths(installed).ServerExe);
+        else await RefreshAsync();
+        _feedback.Text = retry ? "下载已恢复，服务器仍关闭。" : "存档和配置已验证，请使用新目录开服。";
+    }
+
     public Task<RegisteredServer?> ShowAsync()
     {
         Activate();
@@ -274,6 +279,13 @@ public sealed class ServerSetupWindow : Window
         {
             await RefreshAsync();
             if (_document.Servers.Count == 0) await DetectAsync();
+            else if (SelectedServer() is { } selected)
+            {
+                var args = Environment.GetCommandLineArgs();
+                if (args.Contains("--tool")) await ManageToolAsync();
+                else if (args.Contains("--migrate") && !SteamCmdProvider.HasBinding(selected.ServerRoot)
+                    && _steamAction.Visibility == Visibility.Visible) await MigrateOrRetryAsync();
+            }
         });
         return _completion.Task;
     }

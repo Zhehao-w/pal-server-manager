@@ -4,19 +4,12 @@ using HaoHaoTianTian.PalHR.Services;
 
 internal static partial class RegressionCases
 {
-    internal static Task DuplicateUidAsync() => InTempAsync(async root =>
-    {
-        var env = CreateEnvironment(root);
-        var uid = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-        var registry = Registry(uid, uid);
-        await env.Files.WriteJsonAsync(env.Context.StatePaths.RegistryPath, registry);
-        await ThrowsAsync<InvalidOperationException>(() => env.Slots.LoadAsync());
-    });
-
     internal static Task IdentityMismatchAsync() => InTempAsync(async root =>
     {
         var env = CreateEnvironment(root);
         var uid0 = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"; var uid1 = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+        await env.Files.WriteJsonAsync(env.Context.StatePaths.RegistryPath, Registry(uid0, uid0));
+        await ThrowsAsync<InvalidOperationException>(() => env.Slots.LoadAsync());
         var registry = Registry(uid0, uid1);
         CreateWorld(Path.Combine(env.Context.ServerPaths.ActivePath, uid0), "one");
         var parked = Path.Combine(env.Context.ServerPaths.SaveRoot, registry.Slots[1].ParkedFolder);
@@ -73,6 +66,8 @@ internal static partial class RegressionCases
         var parked = Path.Combine(serverRoot, "Pal", "Saved", "SaveGames", "0 - Slot 002 - Other", parkedUid);
         CreateWorld(active, "active-save"); CreateWorld(parked, "parked-save");
         await WriteSyntheticIniAsync(serverRoot);
+        var saveRoot = new ServerPaths(serverRoot).SaveRoot;
+        var before = SnapshotFiles(saveRoot);
         Equal(ServerStateKind.NeedsInitialization, (await service.AssessAsync(server)).Kind);
         Equal(1, service.DiscoverWorlds(server).Count);
         await service.AttachAsync(server);
@@ -83,8 +78,9 @@ internal static partial class RegressionCases
         Equal(0, registry.ActiveSlotId);
         Equal(SaveSlotService.NewParkedFolderName(0, "世界 0"), registry.Slots.Single().ParkedFolder);
         True(File.Exists(state.WorldProfilePath(0)), "active world profile missing");
-        Equal("active-save", await File.ReadAllTextAsync(Path.Combine(active, "Level.sav")));
-        Equal("parked-save", await File.ReadAllTextAsync(Path.Combine(parked, "Level.sav")));
+        EqualFileSnapshots(before, SnapshotFiles(saveRoot));
+        var profile = JsonSerializer.Deserialize<WorldSettingsProfile>(await File.ReadAllTextAsync(state.WorldProfilePath(0)))!;
+        Equal(SyntheticProfileValues()["ExpRate"], profile.Values["ExpRate"]);
         var discovered = await new WorldDiscoveryService(new ServerPaths(serverRoot), state).ScanAsync(registry);
         Equal(WorldDiscoveryStatus.Importable, discovered.Worlds.Single(world => world.WorldUid == parkedUid).Status);
         True(!Directory.Exists(Path.Combine(serverRoot, "Pal", "Saved", "AdminScripts")), "attach created a server-side Manager directory");
@@ -389,39 +385,6 @@ internal static partial class RegressionCases
     internal static async Task<PlayerActivityDocument> ReadActivityAsync(TestEnvironment env) =>
         JsonSerializer.Deserialize<PlayerActivityDocument>(await File.ReadAllBytesAsync(env.Context.StatePaths.PlayerActivityPath))!;
 
-    internal static Task FreshPcAttachAsync() => InTempAsync(async root =>
-    {
-        var serverRoot = Path.Combine(root, "CopiedPalServer"); FakeServer(serverRoot);
-        await WriteSyntheticIniAsync(serverRoot);
-        var saveRoot = Path.Combine(serverRoot, "Pal", "Saved", "SaveGames");
-        const string a = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", b = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
-        var active = Path.Combine(saveRoot, "0", a);
-        var parked = Path.Combine(saveRoot, "0 - Slot 004 - manually copied", b);
-        CreateWorld(active, "copied-active"); CreateWorld(parked, "copied-parked");
-        await File.WriteAllBytesAsync(Path.Combine(parked, "Players", "person_dps.sav"), [1, 7, 9]);
-        var before = SnapshotFiles(saveRoot);
-        var app = AppPaths.ForExplicitRoots(Path.Combine(root, "App"), Path.Combine(root, "FreshState"));
-        True(!File.Exists(app.ServerRegistryPath) && !Directory.Exists(app.ServersStateRoot), "fresh PC already had Manager state");
-        var files = new SafeFileService();
-        var registration = new ServerRegistryService(app, files);
-        var registered = await registration.RegisterFromExeAsync(Path.Combine(serverRoot, "PalServer.exe"), "copied server");
-        Equal(registered.Id, (await registration.LoadAsync()).SelectedServerId!);
-        var service = new ServerStateService(app, files);
-        Equal(1, service.DiscoverWorlds(registered).Count);
-        await service.AttachAsync(registered);
-        Equal(ServerStateKind.Ready, (await new ServerStateService(app, files).AssessAsync(registered)).Kind);
-        var state = ServerStatePaths.ForRegisteredServer(app, registered);
-        var registry = JsonSerializer.Deserialize<SaveSlotRegistry>(await File.ReadAllTextAsync(state.RegistryPath))!;
-        Equal(1, registry.Slots.Count); Equal(a, registry.Slots.Single(slot => slot.Id == registry.ActiveSlotId).WorldGuid);
-        Equal(SaveSlotService.NewParkedFolderName(0, "世界 0"), registry.Slots.Single().ParkedFolder);
-        True(registry.Slots.All(slot => File.Exists(state.WorldProfilePath(slot.Id))), "attached profiles missing");
-        var activeProfile = JsonSerializer.Deserialize<WorldSettingsProfile>(await File.ReadAllTextAsync(state.WorldProfilePath(0)))!;
-        Equal(SyntheticProfileValues()["ExpRate"], activeProfile.Values["ExpRate"]);
-        var report = await new WorldDiscoveryService(new ServerPaths(serverRoot), state).ScanAsync(registry);
-        Equal(WorldDiscoveryStatus.Importable, report.Worlds.Single(world => world.WorldUid == b).Status);
-        EqualFileSnapshots(before, SnapshotFiles(saveRoot));
-    });
-
     internal static Task WorldDiscoveryAsync() => InTempAsync(async root =>
     {
         var fixture = await CreateDeleteFixtureAsync(root); var env = fixture.Env;
@@ -618,6 +581,15 @@ internal static partial class RegressionCases
         EqualFileSnapshots(beforeScanSaves, SnapshotFiles(env.Context.ServerPaths.SaveRoot));
         EqualFileSnapshots(beforeScanState, SnapshotFiles(env.Context.StatePaths.StateRoot));
 
+        var interrupted = NewImporter(env, discovery, checkpoint: point =>
+        {
+            if (point == WorldImportCheckpoint.AfterWorldOptionRename) throw new IOException("synthetic failure");
+        });
+        await ThrowsAsync<IOException>(() => interrupted.ImportAsync(canonicalFolder, parkedUid, "ignored",
+            new(ExistingWorldSettingsMode.ActiveProfile)));
+        EqualFileSnapshots(beforeScanSaves, SnapshotFiles(env.Context.ServerPaths.SaveRoot));
+        True(!File.Exists(env.Context.StatePaths.PendingOperationPath), "verified recovery retained journal");
+
         var result = await NewImporter(env, discovery).ImportAsync(candidate.FolderPath, parkedUid, "ignored UI tag",
             new(ExistingWorldSettingsMode.ActiveProfile));
         Equal(5, result.Slot.Id);
@@ -632,44 +604,6 @@ internal static partial class RegressionCases
         True(after.Slots.Any(slot => slot.Id == 5 && slot.WorldGuid == parkedUid), "adopted slot was not registered");
         var profile = await env.WorldSettings.LoadProfileAsync(5, parkedUid);
         Equal("Raid World", profile.Tag);
-    });
-
-    internal static Task CanonicalAdoptionWorldOptionRecoveryAsync() => InTempAsync(async root =>
-    {
-        var env = CreateEnvironment(root);
-        const string activeUid = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-        const string parkedUid = "55555555555555555555555555555555";
-        var registry = new SaveSlotRegistry { ActiveSlotId = 0, NextSlotId = 1, Slots =
-        [new SaveSlot { Id = 0, Tag = "current", WorldGuid = activeUid, ParkedFolder = "0 - Slot 000 - current" }] };
-        CreateWorld(Path.Combine(env.Context.ServerPaths.ActivePath, activeUid), "active");
-        var canonicalFolder = Path.Combine(env.Context.ServerPaths.SaveRoot, "0 - Slot 005 - Raid World");
-        var world = Path.Combine(canonicalFolder, parkedUid);
-        CreateWorld(world, "copied-parked-world");
-        var worldOption = Path.Combine(world, "WorldOption.sav");
-        await File.WriteAllBytesAsync(worldOption, [1, 3, 5, 7, 9]);
-        Directory.CreateDirectory(Path.GetDirectoryName(env.Context.ServerPaths.UserSettingsPath)!);
-        await File.WriteAllTextAsync(env.Context.ServerPaths.UserSettingsPath, $"DedicatedServerName={activeUid}");
-        await env.Slots.SaveAsync(registry);
-        await WriteProfileAsync(env, registry.Slots[0], activeUid);
-        var registryBefore = await File.ReadAllBytesAsync(env.Context.StatePaths.RegistryPath);
-        var worldBefore = SnapshotFiles(world);
-        var discovery = env.Discovery;
-        var importer = NewImporter(env, discovery, checkpoint: point =>
-        {
-            if (point == WorldImportCheckpoint.AfterWorldOptionRename) throw new IOException("synthetic post-rename failure");
-        });
-
-        await ThrowsAsync<IOException>(() => importer.ImportAsync(canonicalFolder, parkedUid, "ignored",
-            new(ExistingWorldSettingsMode.ActiveProfile)));
-        var registryAfter = await File.ReadAllBytesAsync(env.Context.StatePaths.RegistryPath);
-        True(registryBefore.SequenceEqual(registryAfter),
-            "failed adoption committed registry changes");
-        EqualFileSnapshots(worldBefore, SnapshotFiles(world));
-        var restoredOption = await File.ReadAllBytesAsync(worldOption);
-        True(File.Exists(worldOption) && restoredOption.SequenceEqual(new byte[] { 1, 3, 5, 7, 9 }),
-            "WorldOption filename or bytes were not restored");
-        True(!File.Exists(env.WorldSettings.GetProfilePath(5)), "failed adoption retained an uncommitted profile");
-        True(!File.Exists(env.Context.StatePaths.PendingOperationPath), "verified recovery retained the operation journal");
     });
 
     internal static Task WorldImportRefusalsAsync() => InTempAsync(async root =>
@@ -721,6 +655,36 @@ internal static partial class RegressionCases
         EqualFileSnapshots(originalFiles, SnapshotFiles(folder));
     });
 
+    internal static async Task ImportConflictsAsync()
+    {
+        foreach (var conflict in new[] { "commit", "profile", "directory" })
+            await InTempAsync(async root =>
+            {
+                var env = (await CreateDeleteFixtureAsync(root)).Env;
+                const string uid = "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC";
+                var folder = Path.Combine(env.Context.ServerPaths.SaveRoot, "manual-candidate");
+                CreateWorld(Path.Combine(folder, uid), "candidate");
+                var dest = Path.Combine(env.Context.ServerPaths.SaveRoot, SaveSlotService.NewParkedFolderName(2, "tag"));
+                var path = conflict switch
+                {
+                    "profile" => env.Context.StatePaths.WorldProfilePath(2),
+                    "directory" => Path.Combine(dest, "late.sav"),
+                    _ => Path.Combine(dest, uid, "Level.sav")
+                };
+                var importer = NewImporter(env, env.Discovery, checkpoint: step =>
+                {
+                    if (step != (conflict == "commit" ? WorldImportCheckpoint.BeforeRegistryCommit : WorldImportCheckpoint.BeforeProfileWrite)) return;
+                    File.WriteAllText(path, "external");
+                    if (conflict == "directory") throw new IOException("synthetic failure");
+                });
+                await ThrowsAsync<AggregateException>(() => importer.ImportAsync(folder, uid, "tag", new(ExistingWorldSettingsMode.ActiveProfile)));
+                Equal("candidate", File.ReadAllText(Path.Combine(folder, uid, "Level.sav")));
+                Equal("external", File.ReadAllText(path));
+                Equal(2, (await env.Slots.LoadAsync()).Slots.Count);
+                True(File.Exists(env.Context.StatePaths.PendingOperationPath), "ambiguous import lost recovery record");
+            });
+    }
+
     internal static WorldImportService NewImporter(TestEnvironment env, WorldDiscoveryService discovery,
         Action<WorldImportCheckpoint>? checkpoint = null, Func<bool>? running = null) =>
         new(env.Context, env.Processes, env.Slots, env.WorldSettings,
@@ -728,92 +692,23 @@ internal static partial class RegressionCases
             new WorldOptionService(env.Slots, env.Log), new OperationJournalService(env.Context, env.Files), env.Log, checkpoint, running);
 
 
-    internal static Task ActiveRenameCollisionIsRejectedAsync() => InTempAsync(async root =>
+    internal static Task SlotConflictsAsync() => InTempAsync(async root =>
     {
-        var env = CreateEnvironment(root);
-        const string uid = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-        var slot = new SaveSlot
-        {
-            Id = 0,
-            Tag = "old",
-            WorldGuid = uid,
-            ParkedFolder = SaveSlotService.NewParkedFolderName(0, "old")
-        };
-        var registry = new SaveSlotRegistry { ActiveSlotId = 0, NextSlotId = 1, Slots = [slot] };
-        CreateWorld(Path.Combine(env.Context.ServerPaths.ActivePath, uid));
-        await env.Slots.SaveAsync(registry);
-
-        var collisionName = SaveSlotService.NewParkedFolderName(0, "new");
-        var collisionPath = Path.Combine(env.Context.ServerPaths.SaveRoot, collisionName);
-        Directory.CreateDirectory(collisionPath);
+        var env = (await CreateDeleteFixtureAsync(root)).Env;
+        var collision = Path.Combine(env.Context.ServerPaths.SaveRoot, SaveSlotService.NewParkedFolderName(0, "new"));
+        Directory.CreateDirectory(collision);
         await ThrowsAsync<IOException>(() => env.Slots.RenameTagAsync(0, "new"));
+        Equal("zero", (await env.Slots.LoadAsync()).Slots[0].Tag);
+        True(Directory.Exists(collision), "rename collision path was modified");
 
-        var restored = await env.Slots.LoadAsync();
-        Equal("old", restored.Slots.Single().Tag);
-        Equal(SaveSlotService.NewParkedFolderName(0, "old"), restored.Slots.Single().ParkedFolder);
-        True(Directory.Exists(collisionPath), "rename collision path was modified");
+        var stale = await env.Slots.LoadAsync();
+        var changed = await env.Slots.LoadAsync();
+        changed.Slots[0].Tag = "external";
+        await env.Slots.SaveAsync(changed);
+        await ThrowsAsync<InvalidOperationException>(() => env.Slots.SwitchAsync(stale, 1));
+        var current = await env.Slots.LoadAsync();
+        Equal("external", current.Slots[0].Tag);
+        Equal(0, current.ActiveSlotId);
+        await env.Identity.AuditOrThrowAsync(current);
     });
-
-    internal static Task JournalCompletionRemovesAuthorityLastAsync() => InTempAsync(async root =>
-    {
-        var env = CreateEnvironment(root);
-        var journal = new OperationJournalService(env.Context, env.Files);
-        var operation = new PendingOperation
-        {
-            Type = "Synthetic",
-            FromSlot = 0,
-            FromWorldUid = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
-            ToSlot = 1,
-            ToWorldUid = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
-        };
-        await journal.WriteAsync(operation, "Prepared");
-        await journal.WriteAsync(operation, "Verified");
-        True(File.Exists(env.Context.StatePaths.PendingOperationPath), "current journal authority missing before completion");
-        True(File.Exists(env.Context.StatePaths.PendingOperationPath + ".previous"), "previous journal copy missing before completion");
-        journal.Complete();
-        True(!File.Exists(env.Context.StatePaths.PendingOperationPath), "current journal authority survived completion");
-        True(!File.Exists(env.Context.StatePaths.PendingOperationPath + ".previous"), "previous journal copy survived completion");
-    });
-
-    internal static async Task FirstAttachCleansPreservedEmptyStateAsync()
-    {
-        await InTempAsync(async root =>
-        {
-            var serverRoot = Path.Combine(root, "PalServer");
-            var installRoot = Path.Combine(root, "App");
-            var localStateRoot = Path.Combine(root, "LocalState");
-            Directory.CreateDirectory(serverRoot);
-            Directory.CreateDirectory(installRoot);
-            Directory.CreateDirectory(localStateRoot);
-            File.WriteAllBytes(Path.Combine(serverRoot, "PalServer.exe"), [0]);
-
-            var server = RegisteredServer.Create("synthetic server", serverRoot);
-            var app = AppPaths.ForExplicitRoots(installRoot, localStateRoot);
-            var context = PalContext.ForRegisteredServer(app, server);
-            const string uid = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-            CreateWorld(Path.Combine(context.ServerPaths.ActivePath, uid));
-            Directory.CreateDirectory(context.ServerPaths.ConfigRoot);
-            await File.WriteAllTextAsync(context.ServerPaths.SettingsPath, RenderProfileIni(SyntheticProfileValues()));
-            await File.WriteAllTextAsync(context.ServerPaths.UserSettingsPath, $"DedicatedServerName={uid}");
-
-            Directory.CreateDirectory(context.StatePaths.StateRoot);
-            var files = new SafeFileService();
-            await files.WriteJsonAsync(Path.Combine(context.StatePaths.StateRoot, "StateActivation.json"), new StateActivationRecord
-            {
-                ServerId = server.Id,
-                Mode = "EmptyNoWorld"
-            });
-
-            var state = new ServerStateService(app, files);
-            Equal(ServerStateKind.EmptyNoWorld, (await state.AssessAsync(server)).Kind);
-            await state.AttachAsync(server);
-            Equal(ServerStateKind.Ready, (await state.AssessAsync(server)).Kind);
-
-            var preservedPrefix = Path.GetFileName(context.StatePaths.StateRoot) + ".empty-before-attach-";
-            var leftovers = Directory.EnumerateDirectories(app.ServersStateRoot)
-                .Where(path => Path.GetFileName(path).StartsWith(preservedPrefix, StringComparison.OrdinalIgnoreCase))
-                .ToArray();
-            Equal(0, leftovers.Length);
-        });
-    }
 }

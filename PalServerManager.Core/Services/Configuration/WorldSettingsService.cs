@@ -201,13 +201,22 @@ public sealed partial class WorldSettingsService(PalContext context, LoggingServ
         return values;
     }
 
-    public Task CommitNewWorldProfileAsync(int slotId, string worldGuid, string tag, Dictionary<string, string> values, CancellationToken cancellationToken = default) =>
-        WriteProfileAtomicAsync(GetProfilePath(slotId), NewProfile(slotId, worldGuid, tag, values), cancellationToken, overwrite: false);
+    internal async Task<byte[]> CommitNewWorldProfileAsync(int slotId, string worldGuid, string tag,
+        Dictionary<string, string> values, CancellationToken cancellationToken = default)
+    {
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(NewProfile(slotId, worldGuid, tag, values), ManagerJson.Default.WorldSettingsProfile);
+        await files.WriteBytesAsync(GetProfilePath(slotId), bytes, cancellationToken: cancellationToken, createOnly: true);
+        return bytes;
+    }
 
-    public void DeleteProfileIfExists(int slotId)
+    internal void RemoveCreatedProfile(int slotId, byte[]? created)
     {
         var path = GetProfilePath(slotId);
-        if (File.Exists(path)) File.Delete(path);
+        PathSafety.RejectReparse(path);
+        if (!File.Exists(path)) return;
+        if (created == null || !created.AsSpan().SequenceEqual(File.ReadAllBytes(path)))
+            throw new InvalidOperationException($"设置档不是本次创建或已变化，已保留：{path}");
+        File.Delete(path);
     }
 
     public Task<byte[]> CaptureRuntimeIniAsync(CancellationToken cancellationToken = default) =>
@@ -266,12 +275,6 @@ public sealed partial class WorldSettingsService(PalContext context, LoggingServ
         }
         // A setting already required by the old schema must still be present and valid.
         return NewProfile(slot.Id, slot.WorldGuid, slot.Tag, values);
-    }
-
-    internal async Task WritePreparedProfileSnapshotAsync(SaveSlot slot, WorldSettingsProfile profile, CancellationToken cancellationToken)
-    {
-        await WriteProfileAtomicAsync(GetProfilePath(slot.Id), profile, cancellationToken, overwrite: true);
-        await log.WriteAsync($"Restored historical world-settings profile for save {slot.Id} from a manager snapshot.", cancellationToken);
     }
 
     private async Task ApplyValuesToIniAsync(Dictionary<string, string> values, CancellationToken cancellationToken, Action? check = null)

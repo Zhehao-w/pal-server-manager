@@ -33,7 +33,7 @@ PalServerManager is an unofficial WinUI 3 desktop utility for people who run a l
 
 ## Download
 
-Download [**PalServerManager.exe**](https://github.com/Zhehao-w/pal-server-manager/releases/latest/download/PalServerManager.exe) for Windows x64 and save it in a dedicated writable folder separate from PalServer. See the [v3.1.0 release and upgrade notes in Chinese](docs/v3.1.0.md).
+Download [**PalServerManager.exe**](https://github.com/Zhehao-w/pal-server-manager/releases/latest/download/PalServerManager.exe) for Windows x64 and save it in a dedicated writable folder separate from PalServer. See the [v3.1.1 release and upgrade notes in Chinese](docs/v3.1.1.md).
 
 The v3.0.0 executable is about **38 MiB** and includes .NET 10 and the Windows App SDK. The first launch extracts runtime files to a per-user cache. Portable data stays in `Data\` beside the EXE. Open **管理设置 → 关于与许可** for the embedded license and asset notices.
 
@@ -95,6 +95,12 @@ The **检查启动配置** button is available during server setup, in the world
 
 See Pocketpair’s [dedicated server settings](https://docs.palworldgame.com/settings-and-operation/configuration/) for background.
 
+## Changes in 3.1.1
+
+- Imports verify the published files before removing a local source. Save changes check for stale registrations. Failed restores retain unexpected writes for inspection.
+- Monitoring and automatic shutdown continue while you view diagnostics or edit world and launch settings. Short notices leave error messages visible.
+- Use the update status button to jump to the relevant SteamCMD action. If Steam cannot confirm the build, retry the check or explicitly confirm the risk of stopping the server. Resuming migration keeps the installed launch options.
+
 ## Changes in 3.1.0
 
 - **Dashboard** shows the current world, sleep protection, Steam update status and the last successful Manager save this session. On narrow windows the account or UID column collapses. In the picker, **主存档** measures Level.sav and **占用详情** counts the full world on demand.
@@ -115,7 +121,7 @@ See Pocketpair’s [dedicated server settings](https://docs.palworldgame.com/set
 - **Exit and reconnect** — Closing the window while PalServer is running asks for confirmation. Exiting leaves PalServer running and ends sleep protection, monitoring, idle shutdown and any scheduled shutdown. There is no tray process. Minimize the window to keep these features active. Reopening the Manager detects a running server at the registered path and resumes monitoring and sleep protection. Select the server first if you have multiple registrations. Cancelled schedules are not restored.
 - **Server tools** — In **管理设置**, choose **服务器诊断** for installation, disk space, world, REST and firewall checks. Use **启动参数** to change supported options for the next Manager launch. Set the game port, public port, public IP, community listing and thread options individually. Review the command preview or choose **恢复默认参数** to clear all overrides. Save to apply on the next launch. Review firewall rules after changing the game port.
 - **World settings** — Search by label, description or INI key, select a category, or enable **仅看未保存**. The reset arrow loads a single world option from the installed game defaults. Save to apply your edits. If another program changes the files during editing, reopen the editor before saving.
-- **Backup space** — Open **管理设置 → 备份空间** to filter by world and snapshot type. **立即清理** applies the saved rules to the filtered list. **删除所选** removes an explicit selection. Both show a confirmation with the estimated space to reclaim. Deleted-world recovery copies require manual selection and may be the only copy left. Game backups are read-only.
+- **Backup space** — Open **管理设置 → 备份空间** to filter by world and snapshot type. **按规则清理** applies the saved rules to the filtered list. **删除所选** removes an explicit selection. Both show a confirmation with the estimated space to reclaim. Deleted-world recovery copies require manual selection and may be the only copy left. Game backups are read-only.
 - **Automatic cleanup is on by default.** Each world keeps up to three pre-update and three pre-rollback snapshots for up to 90 days. Exceeding either limit makes older copies eligible. The newest of each type is protected. A failed integrity check or pending recovery blocks cleanup. The Manager checks once per day at startup and checks the affected type after a new update snapshot or successful rollback. Review the log for removals. Change the limits or disable automatic cleanup under **清理设置 → 保存规则** for the current server.
 - **Space warnings** appear at 10 GB of Manager backups or below 5 GB free on the backup drive. These thresholds never trigger extra deletions. Directory usage includes incomplete copies and recovery archives, while the filtered list also shows game backups stored separately.
 - **Update protection** — SteamCMD build IDs now participate in world protection, including content-only updates. A matching pre-update snapshot can be reused after its world data, local overrides and settings have been verified. After an update the Manager rechecks the installed build, launch arguments, current world and local configuration before offering to start. If a check fails, open diagnostics from the result dialog.

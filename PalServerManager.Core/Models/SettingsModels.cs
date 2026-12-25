@@ -13,6 +13,7 @@ public sealed class ManagerSettings
 
 public sealed class SaveSlotRegistry
 {
+    [JsonIgnore] internal byte[]? Revision { get; set; }
     [JsonPropertyName("version")] public int Version { get; set; } = 2;
     [JsonPropertyName("activeSlotId")] public int ActiveSlotId { get; set; }
     [JsonPropertyName("nextSlotId")] public int NextSlotId { get; set; } = 2;

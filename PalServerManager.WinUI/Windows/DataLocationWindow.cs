@@ -137,12 +137,12 @@ internal static class DataLocationDialog
         }
     }
 
-    internal static async Task OpenSetupAsync(XamlRoot root, bool scheduled = false)
+    internal static async Task OpenSetupAsync(XamlRoot root, bool scheduled = false, string action = "")
     {
         var warning = scheduled ? "当前预约将取消。" : "";
         if (await ManagerDialogs.ConfirmAsync(root, "重启管理器并进入设置",
             $"可以重新定位或接入服务器。仅重启管理器，不会关闭 PalServer。{warning}"))
-            await RestartAsync(root, "--setup");
+            await RestartAsync(root, "--setup" + action);
     }
 
     private static async Task RestartAsync(XamlRoot root, string args)

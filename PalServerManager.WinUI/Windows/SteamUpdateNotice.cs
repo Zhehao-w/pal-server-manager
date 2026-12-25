@@ -12,6 +12,14 @@ internal sealed class SteamUpdateNotice(InfoBar banner, Button button, Button su
     private DispatcherQueueTimer? _timer;
     private bool _checking, _disposed;
 
+    private bool _recheck;
+    internal bool IsShortcut(object sender) => ReferenceEquals(sender, summary) || ReferenceEquals(sender, button);
+    internal void OnStatusClick(object sender, RoutedEventArgs e, RoutedEventHandler open)
+    {
+        if (_recheck) Refresh();
+        else open(sender, e);
+    }
+
     internal void Start(bool periodic)
     {
         Refresh();
@@ -27,6 +35,8 @@ internal sealed class SteamUpdateNotice(InfoBar banner, Button button, Button su
     {
         if (_checking || _disposed) return;
         _checking = true;
+        _recheck = false;
+        banner.IsOpen = false;
         summary.Content = "正在检查更新…";
         summary.IsEnabled = false;
         try
@@ -43,14 +53,14 @@ internal sealed class SteamUpdateNotice(InfoBar banner, Button button, Button su
                 return;
             }
             var cmd = _provider.GetSteamCmdRoot(serverRoot);
-            if (cmd is null) { Present("请重新定位 SteamCMD"); return; }
-            if (!_provider.IsApproved(serverRoot, cmd) || !File.Exists(Path.Combine(cmd, "steamcmd.exe")))
+            if (cmd is null || !_provider.ToolReady(serverRoot, cmd))
             {
-                Present("SteamCMD 需要重新确认", "请在服务器设置中重新定位工具。", "进入设置");
+                Present("请重新定位 SteamCMD", "请重新确认工具所在目录。", "重新定位");
                 return;
             }
             var status = await _provider.CheckForUpdateAsync(cmd, serverRoot, _lifetime.Token);
             if (_disposed) return;
+            _recheck = status.UpdateAvailable != true;
             summary.Content = status.UpdateAvailable == false ? $"已是最新 · {DateTime.Now:HH:mm}" : "检查失败 · 重试";
             Present(status.UpdateAvailable == true ? "有可用的服务器更新" : null,
                 $"Build {status.InstalledBuildId} → {status.AvailableBuildId} · 确认后才会停服。");
@@ -58,7 +68,7 @@ internal sealed class SteamUpdateNotice(InfoBar banner, Button button, Button su
         catch (OperationCanceledException) when (_disposed) { }
         catch (Exception)
         {
-            if (!_disposed) { Present(null); summary.Content = "检查失败 · 重试"; }
+            if (!_disposed) { _recheck = true; Present(null); summary.Content = "检查失败 · 重试"; }
         }
         finally { _checking = false; if (!_disposed) summary.IsEnabled = true; }
     }

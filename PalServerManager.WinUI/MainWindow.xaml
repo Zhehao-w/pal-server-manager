@@ -83,7 +83,7 @@
               <TextBlock Grid.Column="1" Text="{x:Bind ViewModel.ActiveSave, Mode=OneWay}" FontSize="21" FontWeight="SemiBold"
                          ToolTipService.ToolTip="{x:Bind ViewModel.ActiveSave, Mode=OneWay}" VerticalAlignment="Center" TextTrimming="CharacterEllipsis"/>
               <Button Grid.Column="2" x:Name="UpdateStatus" Content="检查更新" Click="RetryUpdate_Click"
-                      Style="{StaticResource CompactPalButtonStyle}" ToolTipService.ToolTip="重新检查 SteamCMD 更新"/>
+                      Style="{StaticResource CompactPalButtonStyle}" ToolTipService.ToolTip="查看安装与更新操作，或重新检查版本"/>
               <Grid Grid.Row="1" Grid.ColumnSpan="2" ColumnSpacing="12">
                 <Grid.ColumnDefinitions><ColumnDefinition/><ColumnDefinition Width="Auto"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
                 <TextBlock Text="{x:Bind ViewModel.ServerIdentity, Mode=OneWay}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"
@@ -244,12 +244,14 @@
         <Grid Grid.Row="5" ColumnSpacing="10">
           <Grid.ColumnDefinitions><ColumnDefinition Width="Auto" /><ColumnDefinition /></Grid.ColumnDefinitions>
           <ProgressRing Width="22" Height="22" IsActive="{x:Bind ViewModel.IsBusy, Mode=OneWay}" />
-          <TextBlock Grid.Column="1" Visibility="{x:Bind Stopped(ViewModel.OperationFailed), Mode=OneWay}"
-                     Text="{x:Bind ViewModel.StatusMessage, Mode=OneWay}" TextWrapping="Wrap" MaxLines="3"
-                     ToolTipService.ToolTip="{x:Bind ViewModel.StatusMessage, Mode=OneWay}"
-                     VerticalAlignment="Center" Foreground="{StaticResource PalMutedTextBrush}" />
-          <InfoBar Grid.Column="1" IsOpen="{x:Bind ViewModel.OperationFailed, Mode=OneWay}" IsClosable="False" Severity="Error"
-                   Message="{x:Bind ViewModel.StatusMessage, Mode=OneWay}" Padding="10,5" />
+          <StackPanel Grid.Column="1" VerticalAlignment="Center">
+            <InfoBar IsOpen="{x:Bind ViewModel.HasError, Mode=OneWay}" IsClosable="False" Severity="Error"
+                     Message="{x:Bind ViewModel.ErrorMessage, Mode=OneWay}" Padding="10,5" />
+            <TextBlock
+                       Text="{x:Bind ViewModel.StatusMessage, Mode=OneWay}" TextWrapping="Wrap" MaxLines="3"
+                       ToolTipService.ToolTip="{x:Bind ViewModel.StatusMessage, Mode=OneWay}"
+                       VerticalAlignment="Center" Foreground="{StaticResource PalMutedTextBrush}" />
+          </StackPanel>
         </Grid>
       </Grid>
     </ScrollViewer>

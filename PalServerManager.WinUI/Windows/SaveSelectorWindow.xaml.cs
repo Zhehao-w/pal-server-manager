@@ -77,12 +77,13 @@ public sealed partial class SaveSelectorWindow : Window
     private async void OpenServerSetup_Click(object sender, RoutedEventArgs e) =>
         await _menu.RunAsync(() => DataLocationDialog.OpenSetupAsync(RootGrid.XamlRoot));
 
-    private void RetryUpdate_Click(object sender, RoutedEventArgs e) => _steamNotice.Refresh();
+    private void RetryUpdate_Click(object sender, RoutedEventArgs e) => _steamNotice.OnStatusClick(sender, e, OpenSteamUpdate_Click);
 
     private async void OpenSteamUpdate_Click(object sender, RoutedEventArgs e) =>
         await _menu.RunAsync(async () =>
         {
-            if (await SteamServerDialogs.UpdateAsync(RootGrid.XamlRoot, _serverRoot, _manager, _steamNotice.Refresh))
+            if (await SteamServerDialogs.UpdateAsync(RootGrid.XamlRoot, _serverRoot, _manager, _steamNotice.Refresh,
+                _steamNotice.IsShortcut(sender)))
                 Complete(new StartupChoice(StartupMode.Existing, (await _slots.LoadAsync()).ActiveSlotId));
         });
 

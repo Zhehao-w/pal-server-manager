@@ -168,7 +168,7 @@ internal static partial class SteamServerDialogs
         }
     }
 
-    internal static async Task<bool> UpdateAsync(XamlRoot root, string serverRoot, ServerManagerService manager, Action refreshNotice)
+    internal static async Task<bool> UpdateAsync(XamlRoot root, string serverRoot, ServerManagerService manager, Action refreshNotice, bool direct)
     {
         var provider = new SteamCmdProvider();
         var paths = new ServerPaths(serverRoot);
@@ -177,35 +177,43 @@ internal static partial class SteamServerDialogs
         string? cmd = null;
         try { if (managed) cmd = provider.GetSteamCmdRoot(serverRoot); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException) { }
-        var bound = cmd != null && provider.IsApproved(serverRoot, cmd) && File.Exists(Path.Combine(cmd, "steamcmd.exe"));
+        var bound = provider.ToolReady(serverRoot, cmd);
         var pendingDownload = SteamCmdProvider.IsUpdatePending(serverRoot);
-        var overview = Body();
-        var description = desktop ? "Steam 桌面版 · 通过 Steam 更新" : managed ? "SteamCMD" : "独立安装 · 未绑定 SteamCMD";
-        if (managed)
+        if (!direct)
         {
-            try { description += $" · Build {provider.InspectInstallation(serverRoot).BuildId}"; }
-            catch (Exception error) { overview.Children.Add(DataLocationDialog.Line(error.Message)); }
+            var overview = Body();
+            var description = desktop ? "Steam 桌面版 · 通过 Steam 更新" : managed ? "SteamCMD" : "独立安装 · 未绑定 SteamCMD";
+            if (managed)
+            {
+                try { description += $" · Build {provider.InspectInstallation(serverRoot).BuildId}"; }
+                catch (Exception error) { overview.Children.Add(DataLocationDialog.Line(error.Message)); }
+            }
+            overview.Children.Add(Card(description, serverRoot));
+            if (managed) overview.Children.Add(Card(bound ? "SteamCMD 目录" : "请重新定位 SteamCMD", cmd ?? "工具路径不可用"));
+            if (pendingDownload) overview.Children.Add(DataLocationDialog.Line("上次更新未完成，请先修复再开服。"));
+            var open = Button("打开服务器目录");
+            open.Click += (_, _) =>
+            {
+                try { Process.Start(new ProcessStartInfo(serverRoot) { UseShellExecute = true })?.Dispose(); }
+                catch { open.Content = "请复制上方路径手动打开"; }
+            };
+            overview.Children.Add(open);
+            overview.Children.Add(new Expander { Header = "网络与防火墙", Content = await FirewallAsync(paths),
+                HorizontalAlignment = HorizontalAlignment.Stretch });
+            var hub = Dialog(root, "服务器安装与更新", overview, !managed ? "迁移到 SteamCMD…" :
+                !bound ? "重新定位工具…" : pendingDownload ? "修复更新…" : "检查更新");
+            hub.SecondaryButtonText = "安装与重新定位…";
+            var choice = await hub.ShowAsync();
+            if (choice == ContentDialogResult.None) return false;
+            if (choice == ContentDialogResult.Secondary)
+            {
+                await DataLocationDialog.OpenSetupAsync(root);
+                return false;
+            }
         }
-        overview.Children.Add(Card(description, serverRoot));
-        if (managed) overview.Children.Add(Card(bound ? "SteamCMD 目录" : "请重新定位 SteamCMD", cmd ?? "工具路径不可用"));
-        if (pendingDownload) overview.Children.Add(DataLocationDialog.Line("上次更新未完成，请先修复再开服。"));
-        var open = Button("打开服务器目录");
-        open.Click += (_, _) =>
+        if (!bound || cmd == null)
         {
-            try { Process.Start(new ProcessStartInfo(serverRoot) { UseShellExecute = true })?.Dispose(); }
-            catch { open.Content = "请复制上方路径手动打开"; }
-        };
-        overview.Children.Add(open);
-        overview.Children.Add(new Expander { Header = "网络与防火墙", Content = await FirewallAsync(paths),
-            HorizontalAlignment = HorizontalAlignment.Stretch });
-        var hub = Dialog(root, "服务器安装与更新", overview, !managed ? "迁移到 SteamCMD…" :
-            !bound ? "重新定位工具…" : pendingDownload ? "修复更新…" : "检查更新");
-        hub.SecondaryButtonText = "安装与重新定位…";
-        var choice = await hub.ShowAsync();
-        if (choice == ContentDialogResult.None) return false;
-        if (choice == ContentDialogResult.Secondary || !bound || cmd == null)
-        {
-            await DataLocationDialog.OpenSetupAsync(root);
+            await DataLocationDialog.OpenSetupAsync(root, action: managed ? " --tool" : " --migrate");
             return false;
         }
         var attempted = false;
@@ -228,12 +236,20 @@ internal static partial class SteamServerDialogs
                 }, pending ? "请完成修复后再启动。" : $"当前 Build {status?.InstalledBuildId}   →   Steam {status?.AvailableBuildId ?? "未知"}"));
                 if (status?.UpdateAvailable != false)
                     body.Children.Add(DataLocationDialog.Line("更新会保存并正常停服，验证保护快照后下载。完成后由你选择是否启动。"));
-                var dialog = Dialog(root, "服务器更新", body, pending ? "重试更新" : status?.UpdateAvailable == false ? "" : "确认更新");
-                dialog.SecondaryButtonText = "重新检查";
+                var unknown = !pending && status?.UpdateAvailable == null;
+                var dialog = Dialog(root, "服务器更新", body, pending ? "修复更新" :
+                    unknown ? "重试检查" : status?.UpdateAvailable == true ? "确认更新" : "");
+                if (!pending) dialog.SecondaryButtonText = unknown ? "仍尝试更新…" : "重新检查";
                 dialog.CloseButtonText = "稍后";
                 var result = await dialog.ShowAsync();
-                if (result == ContentDialogResult.Secondary) continue;
-                if (result != ContentDialogResult.Primary) return false;
+                if (result == ContentDialogResult.None) return false;
+                if (unknown)
+                {
+                    if (result == ContentDialogResult.Primary) continue;
+                    if (!await ManagerDialogs.ConfirmAsync(root, "确认尝试更新",
+                        "暂时无法确认版本。继续将保存并停止正在运行的服务器。若下载中断，需要修复完成后才能开服。")) return false;
+                }
+                else if (result == ContentDialogResult.Secondary) continue;
                 SteamCmdInstallation? installed = null;
                 attempted = true;
                 if (!await ManagerDialogs.ShowProgressAsync(root, "正在更新服务器", async (progress, ct) =>

@@ -23,7 +23,7 @@ internal static partial class SteamServerDialogs
             {
                 var cmd = provider.GetSteamCmdRoot(server);
                 status = $"Steam Build {provider.InspectInstallation(server).BuildId} · " +
-                    (cmd != null && provider.IsApproved(server, cmd) && File.Exists(Path.Combine(cmd, "steamcmd.exe"))
+                    (provider.ToolReady(server, cmd)
                         ? "工具已绑定" : "请重新定位 SteamCMD");
             }
             catch (Exception ex) { status = ex.Message; }
@@ -74,10 +74,10 @@ internal static partial class SteamServerDialogs
                 HorizontalAlignment = HorizontalAlignment.Stretch, HorizontalContentAlignment = HorizontalAlignment.Stretch });
             return panel;
         }
+        string Saved(string key) => args.FirstOrDefault(a => a.StartsWith(key + "=", StringComparison.OrdinalIgnoreCase))?.Split('=')[1] ?? "";
         void Field(string key, string label, string hint)
         {
-            var value = args.FirstOrDefault(a => a.StartsWith(key + "=", StringComparison.OrdinalIgnoreCase));
-            var box = new TextBox { Header = label, PlaceholderText = hint, Text = value?.Split('=')[1] ?? "" };
+            var box = new TextBox { Header = label, PlaceholderText = hint, Text = Saved(key) };
             fields.Add(key, box);
             section.Children.Add(box);
         }
@@ -95,7 +95,7 @@ internal static partial class SteamServerDialogs
         body.Children.Add(network);
         Field("-publicip", "公网 IP", "自动检测");
         Field("-publicport", "公网端口", "自动检测");
-        section.Children.Add(Line("仅用于社区列表公布，不改变本地监听端口。关闭公开后保留填写的值。"));
+        section.Children.Add(Line("仅用于社区列表公布，不改变本地监听端口。关闭公开后保留上次保存的公网参数。"));
         section = Group("高级性能设置", args.Any(a => a.Contains("thread", StringComparison.OrdinalIgnoreCase)));
         section.Children.Add(Line("游戏 1.0 及以后建议优先使用默认线程设置。指定工作线程数需要下列三项同时开启。"));
         Flag("-useperfthreads", "启用性能线程");
@@ -123,7 +123,8 @@ internal static partial class SteamServerDialogs
             dialog.IsPrimaryButtonEnabled = false;
             foreach (var (key, box) in fields)
             {
-                var value = box.Text.Trim();
+                var value = network.Visibility == Visibility.Collapsed && key is ("-publicip" or "-publicport")
+                    ? Saved(key) : box.Text.Trim();
                 if (value.Length == 0) continue;
                 if (value.Any(char.IsWhiteSpace)) { preview.Text = $"{box.Header}不能包含空格。"; return; }
                 tokens.Add(key + "=" + value);
@@ -145,9 +146,11 @@ internal static partial class SteamServerDialogs
         }
         reset.Click += (_, _) =>
         {
+            args = [];
             format.SelectedIndex = 0;
             foreach (var box in fields.Values) box.Text = "";
             foreach (var box in flags.Values) box.IsChecked = false;
+            Refresh();
         };
         Refresh();
         if (await dialog.ShowAsync() == ContentDialogResult.Primary)

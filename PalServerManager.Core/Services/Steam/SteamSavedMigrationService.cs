@@ -143,7 +143,9 @@ public sealed class SteamSavedMigrationService(AppPaths app, IProgress<string>? 
             progress?.Report("正在重新验证两端的完整存档与配置，不会覆盖任何文件…");
             var expected = await InventoryAsync(sourceSaved, cancellationToken);
             Verify(expected, await InventoryAsync(targetSaved, cancellationToken));
+            // Recheck both sides before switching registration after an interrupted migration.
             Verify(expected, await InventoryAsync(sourceSaved, cancellationToken));
+            Verify(expected, await InventoryAsync(targetSaved, cancellationToken));
             RequireStoppedAndClean();
             cancellationToken.ThrowIfCancellationRequested();
             return;

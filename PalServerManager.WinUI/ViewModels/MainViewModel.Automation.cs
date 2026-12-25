@@ -98,7 +98,7 @@ public partial class MainViewModel
                 (SchedulePowerOff ? " · 将关闭电脑" : "");
             if (_shutdown.TakeWarning(now) is int seconds)
                 _ = AnnounceSafeAsync($"Server shutdown in {FormatAnnouncement(seconds)}. The world will be saved first.");
-            if (!IsBusy && remaining <= TimeSpan.Zero)
+            if (!Operating && remaining <= TimeSpan.Zero)
             {
                 var powerOff = SchedulePowerOff;
                 ClearSchedule();
@@ -120,14 +120,14 @@ public partial class MainViewModel
             return;
         }
         AutomationSummary = $"空服倒计时 {FormatCountdown(deadline - now)}" + (IdleShutdownPowerOff ? " · 将关闭电脑" : "");
-        if (IsBusy || now < deadline || !await ConfirmEmptyServerAsync(token)) return;
-        if (IsBusy || !IsServerRunning || !IdleShutdownEnabled || _shutdown.IdleDeadline != deadline) return;
+        if (Operating || now < deadline || !await ConfirmEmptyServerAsync(token)) return;
+        if (Operating || !IsServerRunning || !IdleShutdownEnabled || _shutdown.IdleDeadline != deadline) return;
         var power = IdleShutdownPowerOff;
         if (!await RunOperationAsync(power ? "空服保存关服并关闭电脑" : "空服保存并关服",
             ct => _manager.SaveAndStopAsync(power, ct)))
         {
             _shutdown.RetryIdle(DateTimeOffset.Now);
-            if (_shutdown.IdleDeadline is not null) ShowError(StatusMessage + " 若持续无人在线，将在 5 分钟后重试。");
+            if (_shutdown.IdleDeadline is not null) ShowError(OperationError + " 若持续无人在线，将在 5 分钟后重试。");
         }
     }
 
@@ -142,7 +142,7 @@ public partial class MainViewModel
                 RefreshPower();
                 if (_manager.LastSave is { } saved) SaveTime = $"管理器保存于 {saved:HH:mm:ss}";
                 if (!ShutdownPending) await TickShutdownAsync(now, cancellationToken);
-                if (!OperationFailed && !IsBusy && _clearStatusAt <= now) StatusMessage = "";
+                if (!IsBusy && _clearStatusAt <= now) StatusMessage = "";
                 if (now >= _nextPlayerDurationUpdate && Players.Any(player => player.Status == "在线"))
                 {
                     ApplyPlayerSnapshot(_roster.GetCurrentSnapshot(now));

@@ -85,7 +85,7 @@ public sealed partial class MainWindow : Window
     private async void AppWindow_Closing(AppWindow sender, AppWindowClosingEventArgs args)
     {
         if (_allowClose) return;
-        if (ViewModel.IsBusy || _menu.IsOpen || _manager.Backups.IsMaintaining)
+        if (ViewModel.IsBusy || ViewModel.EditingWorld || _menu.IsOpen || _manager.Backups.IsMaintaining)
         {
             args.Cancel = true;
             ViewModel.StatusMessage = "当前操作尚未完成，请等待完成后再关闭管理器。";
@@ -161,7 +161,7 @@ public sealed partial class MainWindow : Window
     private async void OpenServerSetup_Click(object sender, RoutedEventArgs e) =>
         await _menu.RunAsync(() => DataLocationDialog.OpenSetupAsync(RootGrid.XamlRoot, ViewModel.HasSchedule));
 
-    private void RetryUpdate_Click(object sender, RoutedEventArgs e) => _steamNotice.Refresh();
+    private void RetryUpdate_Click(object sender, RoutedEventArgs e) => _steamNotice.OnStatusClick(sender, e, OpenSteamUpdate_Click);
 
     private async void OpenSteamUpdate_Click(object sender, RoutedEventArgs e)
     {
@@ -176,7 +176,8 @@ public sealed partial class MainWindow : Window
         var start = false;
         if (!await _menu.RunAsync(async () =>
         {
-            start = await SteamServerDialogs.UpdateAsync(RootGrid.XamlRoot, _serverRoot, _manager, _steamNotice.Refresh);
+            start = await SteamServerDialogs.UpdateAsync(RootGrid.XamlRoot, _serverRoot, _manager, _steamNotice.Refresh,
+                _steamNotice.IsShortcut(sender));
         })) return;
         if (start) await ViewModel.StartWorldAsync();
         else await ViewModel.RefreshCommand.ExecuteAsync(null);
@@ -185,12 +186,12 @@ public sealed partial class MainWindow : Window
     private async void CheckStartupConfiguration_Click(object sender, RoutedEventArgs e)
     {
         var update = false;
-        if (await _menu.RunAsync(() => ServerConfigurationDialog.ShowAsync(RootGrid.XamlRoot, _manager, () => update = true)) && update)
+        if (await _menu.RunAsync(() => ServerConfigurationDialog.ShowAsync(RootGrid.XamlRoot, _manager, () => update = true), allowMonitoring: true) && update)
             OpenSteamUpdate_Click(sender, e);
     }
 
     private async void Diagnostics_Click(object sender, RoutedEventArgs e) =>
-        await _menu.RunAsync(() => SteamServerDialogs.DiagnosticsAsync(RootGrid.XamlRoot, _manager, _serverRoot));
+        await _menu.RunAsync(() => SteamServerDialogs.DiagnosticsAsync(RootGrid.XamlRoot, _manager, _serverRoot), allowMonitoring: true);
 
     private async void BackupSpace_Click(object sender, RoutedEventArgs e) =>
         await _menu.RunAsync(() => SteamServerDialogs.BackupSpaceAsync(RootGrid.XamlRoot, _manager, BackupWarning, _ => ViewModel.ReloadAsync()));

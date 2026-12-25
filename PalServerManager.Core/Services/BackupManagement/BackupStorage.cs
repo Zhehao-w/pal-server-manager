@@ -152,8 +152,8 @@ public sealed partial class BackupService
     private async Task RemoveVerifiedAsync(SaveSlotRegistry registry, StoredBackup[] selected, bool automatic)
     {
         RequireCleanupAllowed();
-        var verified = new List<(string Path, HashSet<string> Files)>();
-        (string Path, HashSet<string> Files) Check(BackupEntry entry, int slotId, string uid)
+        var verified = new List<(string Path, Dictionary<string, string> Files)>();
+        (string Path, Dictionary<string, string> Files) Check(BackupEntry entry, int slotId, string uid)
         {
             var path = ValidateSource("", uid, entry);
             RejectReparsePoints(path);
@@ -162,8 +162,10 @@ public sealed partial class BackupService
                 manifest.SnapshotType != (entry.Kind == BackupKind.PreUpdate ? "pre-update" : "before-rollback") ||
                 Walk(path).Count(x => !x.IsDirectory) != manifest.PayloadSha256.Count + manifest.WorldOptionSha256.Count + 1)
                 throw new InvalidOperationException("快照无法完整验证，已取消清理。");
-            return (path, manifest.PayloadSha256.Keys.Concat(manifest.WorldOptionSha256.Keys)
-                .Append("manager-manifest.json").ToHashSet(StringComparer.OrdinalIgnoreCase));
+            var expected = new Dictionary<string, string>(manifest.PayloadSha256, StringComparer.OrdinalIgnoreCase);
+            foreach (var pair in manifest.WorldOptionSha256) expected.Add(pair.Key, pair.Value);
+            expected.Add("manager-manifest.json", HashFile(Path.Combine(path, "manager-manifest.json")));
+            return (path, expected);
         }
 
         var archived = selected.Where(x => x.ArchivedUid is not null).ToArray();
@@ -192,7 +194,11 @@ public sealed partial class BackupService
                         if (!copies.Contains(item)) throw new InvalidOperationException("恢复副本已变化，请重新选择。");
                         var path = item.Entry.Path;
                         var (_, m) = VerifyDeletedCopy(path);
-                        verified.Add((path, m.FilesSha256.Keys.Append("manager-delete-manifest.json").ToHashSet(StringComparer.OrdinalIgnoreCase)));
+                        var expected = new Dictionary<string, string>(m.FilesSha256, StringComparer.OrdinalIgnoreCase)
+                        {
+                            ["manager-delete-manifest.json"] = HashFile(Path.Combine(path, "manager-delete-manifest.json"))
+                        };
+                        verified.Add((path, expected));
                     }
                 });
                 continue;
@@ -220,7 +226,7 @@ public sealed partial class BackupService
             foreach (var (path, known) in verified)
             {
                 RequireCleanupAllowed();
-                try { DeleteKnownTree(path, known); }
+                try { DeleteVerifiedTree(path, known); }
                 finally { InvalidateStorage(); }
                 await log.WriteAsync($"Removed snapshot (automatic={automatic}): {path}");
             }

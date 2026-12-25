@@ -11,7 +11,7 @@ public partial class MainViewModel
         try
         {
             var now = DateTimeOffset.Now;
-            if (!full && (IsBusy || now < _nextMonitorCycle)) return;
+            if (!full && (Operating || now < _nextMonitorCycle)) return;
             var wasRunning = IsServerRunning;
             await RefreshProcessAsync(now, token);
             if (full || now >= _nextDisk) await RefreshDiskAsync(token);
@@ -34,6 +34,7 @@ public partial class MainViewModel
                 ResetStoppedDisplay();
                 if (full || wasRunning) await RefreshRosterAsync(null, PlayerPresenceMode.ServerStopped, now, token);
             }
+            if (!_monitor.IdentityFailed && !_monitor.Degraded) MonitorError = "";
             UpdatedAt = $"更新于 {DateTime.Now:HH:mm:ss}";
             _nextMonitorCycle = now.AddSeconds(10);
         }
@@ -42,13 +43,13 @@ public partial class MainViewModel
 
     private async Task RunMonitorAsync(CancellationToken cancellationToken)
     {
-        var recoveringFromFailure = OperationFailed;
+        var recoveringFromFailure = MonitorError.Length > 0;
         while (!cancellationToken.IsCancellationRequested)
         {
             try
             {
                 var now = DateTimeOffset.Now;
-                if (now >= _nextMonitorCycle && !IsBusy)
+                if (now >= _nextMonitorCycle && !Operating)
                 {
                     if (recoveringFromFailure)
                     {
@@ -66,7 +67,7 @@ public partial class MainViewModel
             {
                 recoveringFromFailure = true;
                 _nextMonitorCycle = DateTimeOffset.Now.AddSeconds(10);
-                if (!OperationFailed) ShowError($"状态刷新暂时失败，将自动重试：{exception.Message}");
+                MonitorError = $"状态刷新暂时失败，将自动重试：{exception.Message}";
             }
 
             try { await Task.Delay(TimeSpan.FromSeconds(1), cancellationToken); }
@@ -121,7 +122,7 @@ public partial class MainViewModel
             ServerIdentity = $"{info.ServerName} · {info.Version}";
             var recovered = _monitor.IdentityFailed;
             MarkRestSuccess(RestEndpoint.Info);
-            if (recovered && StatusMessage.StartsWith("无法确认服务器身份", StringComparison.Ordinal))
+            if (recovered)
                 StatusMessage = "服务器身份已重新确认。";
             return true;
         }
@@ -131,8 +132,7 @@ public partial class MainViewModel
             MarkRestFailure(RestEndpoint.Info, exception);
             RestState = "未确认";
             PlayerCount = Fps = FrameTime = "-";
-            if (!OperationFailed || StatusMessage.StartsWith("无法确认服务器身份", StringComparison.Ordinal))
-                ShowError($"无法确认服务器身份，已暂停空服计时。{exception.Message}");
+            MonitorError = $"无法确认服务器身份，已暂停空服计时。{exception.Message}";
             await RefreshRosterAsync(null, PlayerPresenceMode.Unknown, DateTimeOffset.Now, cancellationToken);
             return false;
         }
@@ -197,7 +197,7 @@ public partial class MainViewModel
     {
         var failures = _monitor.Failed(endpoint);
         UpdateRestState();
-        if (failures >= 2 && !OperationFailed) StatusMessage = $"REST {endpoint} 连续失败：{exception.Message}";
+        if (failures >= 2) MonitorError = $"REST {endpoint} 连续失败：{exception.Message}";
     }
 
     private void ResetStoppedDisplay()

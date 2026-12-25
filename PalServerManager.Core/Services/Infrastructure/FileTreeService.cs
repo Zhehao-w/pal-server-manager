@@ -83,8 +83,22 @@ internal static class FileTreeService
     }
 
     internal static bool HashMapsEqual(IReadOnlyDictionary<string, string> expected, IReadOnlyDictionary<string, string> actual) =>
-        expected.Count == actual.Count && expected.All(pair => actual.TryGetValue(pair.Key, out var hash) &&
+        expected.Count == actual.Count && HashMapsEqualOrSubset(expected, actual);
+
+    private static bool HashMapsEqualOrSubset(IReadOnlyDictionary<string, string> subset, IReadOnlyDictionary<string, string> all) =>
+        subset.All(pair => all.TryGetValue(pair.Key, out var hash) &&
             string.Equals(hash, pair.Value, StringComparison.OrdinalIgnoreCase));
+
+    internal static void DeleteVerifiedTree(string root, IReadOnlyDictionary<string, string> expected, bool partial = false) =>
+        DeleteKnownTree(root, RequireTree(root, expected, partial).Keys.ToHashSet(StringComparer.OrdinalIgnoreCase));
+
+    internal static Dictionary<string, string> RequireTree(string root, IReadOnlyDictionary<string, string> expected, bool partial = false)
+    {
+        var actual = HashDirectory(root);
+        if ((!partial && actual.Count != expected.Count) || !HashMapsEqualOrSubset(actual, expected))
+            throw new InvalidOperationException($"目录内容已变化，已停止清理：{root}");
+        return actual;
+    }
 
     // Delete only inventoried files. Non-recursive directory removal leaves late arrivals intact.
     internal static void DeleteKnownTree(string root, IReadOnlySet<string> known)

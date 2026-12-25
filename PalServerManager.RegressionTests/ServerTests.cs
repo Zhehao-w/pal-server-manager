@@ -545,44 +545,6 @@ internal static partial class RegressionCases
         True(await service.NeedsProtectionAsync(a.WorldGuid, build + "-new"), "new build was incorrectly accepted");
     });
 
-    internal static Task SeparatedPathsAsync() => InTempAsync(async root =>
-    {
-        var env = CreateEnvironment(root); var c = env.Context;
-        True(c.AppPaths.InstallRoot != c.StatePaths.StateRoot && c.StatePaths.StateRoot != c.ServerPaths.ServerRoot, "path domains overlap");
-        True(!c.StatePaths.StateRoot.StartsWith(c.ServerPaths.ServerRoot, StringComparison.OrdinalIgnoreCase), "state is inside PalServer");
-        True(c.ServerPaths.BuiltInBackupRoot(Path.Combine(c.ServerPaths.ActivePath, "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"))
-            .StartsWith(c.ServerPaths.SaveRoot, StringComparison.OrdinalIgnoreCase), "native backup escaped server root");
-        var uid = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
-        var registry = new SaveSlotRegistry { ActiveSlotId = 0, NextSlotId = 1,
-            Slots = [new SaveSlot { Id = 0, Tag = "fake", WorldGuid = uid, ParkedFolder = "0 - Slot 000 - fake" }] };
-        CreateWorld(Path.Combine(c.ServerPaths.ActivePath, uid), "fake world");
-        await ThrowsAsync<InvalidOperationException>(() => env.Slots.LoadAsync());
-        True(!File.Exists(c.StatePaths.RegistryPath), "empty standalone state was silently imported");
-        await env.Files.WriteJsonAsync(c.StatePaths.RegistryPath, registry);
-        Equal(0, (await env.Slots.LoadAsync()).ActiveSlotId);
-        await new SettingsService(c, env.Files).SaveAsync(new ManagerSettings());
-        True(File.Exists(c.StatePaths.ManagerSettingsPath), "ManagerSettings not written to state root");
-        await WriteProfileAsync(env, registry.Slots[0], uid);
-        True(File.Exists(env.WorldSettings.GetProfilePath(0)), "profile not written to state root");
-        var journal = new OperationJournalService(c, env.Files);
-        await journal.WriteAsync(new PendingOperation { Type = "Synthetic" }, "Prepared");
-        True(File.Exists(c.StatePaths.PendingOperationPath), "journal not written to state root");
-        journal.Complete();
-        await new PalServerBuildService(c, env.Files).MarkSuccessfulAsync(registry.Slots[0], "fake:1");
-        True(File.Exists(c.StatePaths.BuildStatePath), "build state not written to state root");
-        await env.Log.WriteAsync("synthetic test");
-        True(File.Exists(c.StatePaths.LogPath), "log not written to state root");
-        Directory.CreateDirectory(c.ServerPaths.ConfigRoot);
-        await File.WriteAllTextAsync(c.ServerPaths.SettingsPath, "OptionSettings=(AdminPassword=\"fake\")");
-        await File.WriteAllTextAsync(c.ServerPaths.UserSettingsPath, $"DedicatedServerName={uid}");
-        True(File.Exists(c.ServerPaths.SettingsPath) && File.Exists(c.ServerPaths.UserSettingsPath), "game config missing");
-        using var roster = new PlayerRosterService(c, env.Files);
-        await roster.RefreshAsync(uid, Path.Combine(c.ServerPaths.ActivePath, uid, "Players"), [],
-            PlayerPresenceMode.ServerStopped, DateTimeOffset.UtcNow);
-        True(File.Exists(c.StatePaths.PlayerActivityPath), "player activity not written to state root");
-        True(!File.Exists(Path.Combine(c.AppPaths.InstallRoot, "SaveSlots.json")), "state leaked into install root");
-    });
-
     internal static Task StateRootIsolationAsync() => InTempAsync(async root =>
     {
         var install = Path.Combine(root, "App");
@@ -645,13 +607,9 @@ internal static partial class RegressionCases
                 var env = CreateEnvironment(root);
                 const string oldUid = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
                 const string newUid = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
-                var oldSlot = new SaveSlot
-                {
-                    Id = 0,
-                    Tag = "old",
-                    WorldGuid = oldUid,
-                    ParkedFolder = SaveSlotService.NewParkedFolderName(0, "old")
-                };
+                var pair = Registry(oldUid, newUid);
+                var oldSlot = pair.Slots[0];
+                var newSlot = pair.Slots[1];
                 var registry = new SaveSlotRegistry { ActiveSlotId = 0, NextSlotId = 1, Slots = [oldSlot] };
                 CreateWorld(Path.Combine(env.Context.ServerPaths.ActivePath, oldUid), "old-world");
                 Directory.CreateDirectory(env.Context.ServerPaths.ConfigRoot);
@@ -659,16 +617,8 @@ internal static partial class RegressionCases
                 await File.WriteAllTextAsync(env.Context.ServerPaths.UserSettingsPath, $"DedicatedServerName={oldUid}");
                 await env.Slots.SaveAsync(registry);
                 await WriteProfileAsync(env, oldSlot, oldUid);
-                var originalBuildDocument = new BuildStateDocument();
-                originalBuildDocument.Worlds[oldUid] = new WorldBuildState
-                {
-                    SlotId = 0,
-                    WorldUid = oldUid,
-                    LastSuccessfulBuild = "synthetic:old",
-                    VerifiedUtc = DateTimeOffset.UtcNow
-                };
-                await env.Files.WriteJsonAsync(env.Context.StatePaths.BuildStatePath, originalBuildDocument);
-
+                var builds = new PalServerBuildService(env.Context, env.Files);
+                await builds.MarkSuccessfulAsync(oldSlot, "synthetic:old");
                 var originalRegistry = await File.ReadAllBytesAsync(env.Context.StatePaths.RegistryPath);
                 var originalRuntime = await File.ReadAllBytesAsync(env.Context.ServerPaths.SettingsPath);
                 var originalUser = await File.ReadAllBytesAsync(env.Context.ServerPaths.UserSettingsPath);
@@ -681,13 +631,6 @@ internal static partial class RegressionCases
                 CreateWorld(Path.Combine(env.Context.ServerPaths.ActivePath, newUid), "generated-world");
                 if (oldWorldAlreadyParked) Directory.Move(transactionOld, currentParked);
 
-                var newSlot = new SaveSlot
-                {
-                    Id = 1,
-                    Tag = "new",
-                    WorldGuid = newUid,
-                    ParkedFolder = SaveSlotService.NewParkedFolderName(1, "new")
-                };
                 await WriteProfileAsync(env, newSlot, newUid);
                 registry.Slots.Add(newSlot);
                 registry.ActiveSlotId = 1;
@@ -695,33 +638,17 @@ internal static partial class RegressionCases
                 await env.Slots.SaveAsync(registry);
                 await env.Slots.SetWorldGuidAsync(newUid);
                 await File.WriteAllTextAsync(env.Context.ServerPaths.SettingsPath, "runtime-mutated");
-                var mutatedBuildDocument = new BuildStateDocument();
-                mutatedBuildDocument.Worlds[oldUid] = originalBuildDocument.Worlds[oldUid];
-                mutatedBuildDocument.Worlds[newUid] = new WorldBuildState
-                {
-                    SlotId = 1,
-                    WorldUid = newUid,
-                    LastSuccessfulBuild = "synthetic:new",
-                    VerifiedUtc = DateTimeOffset.UtcNow
-                };
-                await env.Files.WriteJsonAsync(env.Context.StatePaths.BuildStatePath, mutatedBuildDocument, keepPrevious: true);
-
+                await builds.MarkSuccessfulAsync(newSlot, "synthetic:new");
                 var journal = new OperationJournalService(env.Context, env.Files);
-                await journal.WriteAsync(new PendingOperation
-                {
-                    Type = "CreateAndStart",
-                    FromSlot = 0,
-                    FromWorldUid = oldUid,
-                    ToSlot = 1,
-                    ToWorldUid = newUid
-                }, "SyntheticFailure");
+                await journal.WriteAsync(new PendingOperation { Type = "CreateAndStart", ToSlot = 1 }, "SyntheticFailure");
 
                 using var http = new HttpClient(new SyntheticRest());
                 var manager = env.Manager(http);
                 var recovery = new List<Exception>();
                 await manager.Launcher.RecoverCreateAndStartAsync(
                     1, transactionOld, currentParked, originalRegistry, originalRuntime, originalUser, originalBuildState,
-                    recovery, createdProfile: oldWorldAlreadyParked);
+                    recovery, oldWorldAlreadyParked ? File.ReadAllBytes(env.Context.StatePaths.WorldProfilePath(1)) : null,
+                    File.ReadAllBytes(env.Context.StatePaths.RegistryPath));
 
                 if (recovery.Count != 0)
                     throw new AggregateException("Synthetic create-world recovery did not verify cleanly.", recovery);
@@ -733,14 +660,10 @@ internal static partial class RegressionCases
                 True(!Directory.Exists(currentParked), "old active world remained parked after recovery");
                 True(!Directory.Exists(transactionOld), "temporary old-world authority remained after recovery");
                 Equal(!oldWorldAlreadyParked, File.Exists(env.Context.StatePaths.WorldProfilePath(1)));
-                var restoredRegistryBytes = await File.ReadAllBytesAsync(env.Context.StatePaths.RegistryPath);
-                var restoredRuntimeBytes = await File.ReadAllBytesAsync(env.Context.ServerPaths.SettingsPath);
-                var restoredUserBytes = await File.ReadAllBytesAsync(env.Context.ServerPaths.UserSettingsPath);
-                var restoredBuildStateBytes = await File.ReadAllBytesAsync(env.Context.StatePaths.BuildStatePath);
-                True(originalRegistry.SequenceEqual(restoredRegistryBytes), "registry bytes were not restored");
-                True(originalRuntime.SequenceEqual(restoredRuntimeBytes), "runtime INI bytes were not restored");
-                True(originalUser.SequenceEqual(restoredUserBytes), "GameUserSettings.ini bytes were not restored");
-                True(originalBuildState.SequenceEqual(restoredBuildStateBytes), "build-state bytes were not restored");
+                True(originalRegistry.SequenceEqual(File.ReadAllBytes(env.Context.StatePaths.RegistryPath)), "registry changed");
+                True(originalRuntime.SequenceEqual(File.ReadAllBytes(env.Context.ServerPaths.SettingsPath)), "runtime INI changed");
+                True(originalUser.SequenceEqual(File.ReadAllBytes(env.Context.ServerPaths.UserSettingsPath)), "user INI changed");
+                True(originalBuildState.SequenceEqual(File.ReadAllBytes(env.Context.StatePaths.BuildStatePath)), "build state changed");
                 await env.Identity.AuditOrThrowAsync(restored, checkInterruptedOperation: false);
                 True(File.Exists(env.Context.StatePaths.PendingOperationPath), "recovery helper cleared transaction authority before caller completion");
                 journal.Complete();

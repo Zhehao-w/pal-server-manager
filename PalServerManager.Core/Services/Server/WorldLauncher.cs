@@ -149,7 +149,8 @@ public sealed class WorldLauncher(
         var transactionOld = Path.Combine(context.ServerPaths.SaveRoot, $".pal-new-old-{Guid.NewGuid():N}");
         if (Directory.Exists(currentParked)) throw new IOException($"无法停放当前存档，目标已存在：{currentParked}");
         if (Directory.Exists(newParked) || File.Exists(newParked)) throw new IOException($"新存档的规范停放目录已存在：{newParked}");
-        var originalRegistry = await File.ReadAllBytesAsync(context.StatePaths.RegistryPath, ct);
+        var originalRegistry = registry.Revision!;
+        slots.RequireRevision(originalRegistry);
         var originalBuildState = File.Exists(context.StatePaths.BuildStatePath)
             ? await File.ReadAllBytesAsync(context.StatePaths.BuildStatePath, ct)
             : null;
@@ -157,7 +158,7 @@ public sealed class WorldLauncher(
         var userIni = await File.ReadAllBytesAsync(context.ServerPaths.UserSettingsPath, ct);
         using var launch = new ServerProcessService.Launch();
         processes.RequireStopped();
-        var createdProfile = false;
+        byte[]? createdProfile = null;
         var op = new PendingOperation { Type = "CreateAndStart", FromSlot = current.Id, FromWorldUid = current.WorldGuid, ToSlot = newId };
         await journal.WriteAsync(op, "Prepared", ct);
         try
@@ -179,8 +180,7 @@ public sealed class WorldLauncher(
             await rest.SaveFirstWorldAsync(slots, expectedUid, ct);
             var generatedUid = slots.DiscoverActiveWorldGuid();
             if (!string.Equals(info.WorldGuid, generatedUid, StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException($"新世界的 REST UID {info.WorldGuid} 与磁盘 UID {generatedUid} 不一致。");
-            await worldSettings.CommitNewWorldProfileAsync(newId, generatedUid, validatedTag, values, ct);
-            createdProfile = true;
+            createdProfile = await worldSettings.CommitNewWorldProfileAsync(newId, generatedUid, validatedTag, values, ct);
             Directory.Move(transactionOld, currentParked);
             registry.Slots.Add(new SaveSlot { Id = newId, Tag = validatedTag, ParkedFolder = parkedName, WorldGuid = generatedUid, CreatedAtUtc = DateTimeOffset.UtcNow.ToString("O") });
             registry.ActiveSlotId = newId; registry.NextSlotId = newId + 1;
@@ -194,7 +194,7 @@ public sealed class WorldLauncher(
         {
             var recovery = new List<Exception>();
             await RecoverCreateAndStartAsync(newId, transactionOld, currentParked, originalRegistry, runtimeIni, userIni,
-                originalBuildState, recovery, createdProfile, launch);
+                originalBuildState, recovery, createdProfile, registry.Revision!, launch);
             if (recovery.Count == 0) journal.Complete();
             if (recovery.Count > 0)
                 throw new AggregateException("新世界创建失败，且旧世界未能完全自动恢复；事务记录已保留。", new[] { originalError }.Concat(recovery));
@@ -211,7 +211,8 @@ public sealed class WorldLauncher(
         byte[] userIni,
         byte[]? originalBuildState,
         List<Exception> recovery,
-        bool createdProfile,
+        byte[]? createdProfile,
+        byte[] expectedRegistry,
         ServerProcessService.Launch? launch = null)
     {
         try { await processes.StopLaunchAsync(launch); keepAwake.SetRunning(false); }
@@ -245,13 +246,13 @@ public sealed class WorldLauncher(
         try
         {
             await safeFiles.WriteBytesAsync(context.StatePaths.RegistryPath, originalRegistry, keepPrevious: true,
-                cancellationToken: CancellationToken.None);
+                beforeCommit: () => slots.RequireRevision(expectedRegistry));
         }
         catch (Exception error) { recovery.Add(error); }
         await RestoreOptionalFileAsync(context.StatePaths.BuildStatePath, originalBuildState, recovery);
-        if (createdProfile)
+        if (createdProfile != null)
         {
-            try { worldSettings.DeleteProfileIfExists(newSlotId); }
+            try { worldSettings.RemoveCreatedProfile(newSlotId, createdProfile); }
             catch (Exception error) { recovery.Add(error); }
         }
         try

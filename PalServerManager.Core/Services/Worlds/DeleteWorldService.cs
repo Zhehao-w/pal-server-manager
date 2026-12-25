@@ -23,14 +23,7 @@ public sealed class DeleteWorldService(
             // authority to delete after a switch or external state change.
             if (IsServerRunning()) throw new InvalidOperationException("删除存档前必须关闭服务器。");
             if (File.Exists(context.StatePaths.PendingOperationPath)) throw new InvalidOperationException("存在未完成的存档事务，已拒绝删除。");
-            var expectedRegistry = await File.ReadAllBytesAsync(context.StatePaths.RegistryPath, cancellationToken);
             var registry = await slots.LoadAsync(cancellationToken);
-            void RequireSameRegistry()
-            {
-                if (!expectedRegistry.AsSpan().SequenceEqual(File.ReadAllBytes(context.StatePaths.RegistryPath)))
-                    throw new InvalidOperationException("登记内容已变化，请刷新后重新选择。");
-            }
-            RequireSameRegistry();
             await identity.AuditOrThrowAsync(registry, cancellationToken: cancellationToken);
             if (slotId == registry.ActiveSlotId) throw new InvalidOperationException("不能删除当前存档；请先切换其他世界并关闭服务器。");
             var slot = slots.GetSlot(registry, slotId);
@@ -46,7 +39,7 @@ public sealed class DeleteWorldService(
             checkpoint?.Invoke(DeleteWorldCheckpoint.SnapshotCreated);
             if (IsServerRunning()) throw new InvalidOperationException("创建快照后检测到服务器启动，存档未删除。");
             if (File.Exists(context.StatePaths.PendingOperationPath)) throw new InvalidOperationException("创建快照后出现其他事务，存档未删除。");
-            RequireSameRegistry();
+            slots.RequireRevision(registry.Revision!);
             await identity.AuditOrThrowAsync(registry, cancellationToken: cancellationToken);
 
             var quarantine = PathSafety.RequireInside(context.ServerPaths.SaveRoot,
@@ -68,10 +61,9 @@ public sealed class DeleteWorldService(
                 checkpoint?.Invoke(DeleteWorldCheckpoint.WorldStaged);
 
                 backups.RequireDeleteSourcesUnchanged(manifest, quarantine);
-                RequireSameRegistry();
+                slots.RequireRevision(registry.Revision!);
                 metadataStarted = true;
-                await RemoveMetadataAsync(registry, slot, cancellationToken, RequireSameRegistry,
-                    () => expectedRegistry = JsonSerializer.SerializeToUtf8Bytes(registry, ManagerJson.Default.SaveSlotRegistry));
+                await RemoveMetadataAsync(registry, slot, cancellationToken);
                 await journal.WriteAsync(operation, "MetadataUpdated", cancellationToken);
                 checkpoint?.Invoke(DeleteWorldCheckpoint.MetadataUpdated);
                 await identity.AuditOrThrowAsync(await slots.LoadAsync(cancellationToken), checkInterruptedOperation: false, cancellationToken: cancellationToken);
@@ -80,7 +72,7 @@ public sealed class DeleteWorldService(
                 backups.ValidateDeleteWorldSnapshot(snapshot, slot);
                 var known = BackupService.VerifyStagedWorld(manifest, quarantine);
                 if (IsServerRunning()) throw new InvalidOperationException("服务器已启动，已取消删除。");
-                RequireSameRegistry();
+                slots.RequireRevision(registry.Revision!);
                 purgeStarted = true;
                 if (purge is null) FileTreeService.DeleteKnownTree(quarantine, known);
                 else purge(quarantine);
@@ -117,7 +109,7 @@ public sealed class DeleteWorldService(
                 {
                     if (metadataStarted)
                     {
-                        RequireSameRegistry();
+                        slots.RequireRevision(registry.Revision!);
                         await RestoreMetadataAsync(snapshot, slot, CancellationToken.None);
                     }
                 }
@@ -132,8 +124,7 @@ public sealed class DeleteWorldService(
         }, cancellationToken);
 
 
-    private async Task RemoveMetadataAsync(SaveSlotRegistry registry, SaveSlot slot, CancellationToken cancellationToken,
-        Action checkRegistry, Action registryCommitted)
+    private async Task RemoveMetadataAsync(SaveSlotRegistry registry, SaveSlot slot, CancellationToken cancellationToken)
     {
         var buildPath = context.StatePaths.BuildStatePath;
         if (File.Exists(buildPath))
@@ -156,8 +147,7 @@ public sealed class DeleteWorldService(
         var profile = context.StatePaths.WorldProfilePath(slot.Id);
         if (File.Exists(profile)) File.Delete(profile);
         registry.Slots.RemoveAll(item => item.Id == slot.Id);
-        await slots.SaveAsync(registry, cancellationToken, checkRegistry);
-        registryCommitted();
+        await slots.SaveAsync(registry, cancellationToken);
         if (File.Exists(profile + ".previous")) File.Delete(profile + ".previous");
         foreach (var path in new[] { context.StatePaths.RegistryPath, buildPath, activityPath }.Where(File.Exists))
             File.Copy(path, path + ".previous", overwrite: true);
