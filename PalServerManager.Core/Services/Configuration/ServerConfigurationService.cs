@@ -8,7 +8,7 @@ namespace HaoHaoTianTian.PalHR.Services;
 
 public sealed record ServerConfigurationCheck(
     string SettingsPath, IReadOnlyList<string> Issues, int? RestPort,
-    string ConnectionStatus = "仅检查了本地文件，尚未验证服务器实际启动或 REST 连接。")
+    string ConnectionStatus = "仅检查了本地配置和端口，尚未验证服务器实际启动或 REST 连接。")
 {
     public bool InvalidArguments { get; internal init; }
     public bool UpdatePending { get; internal init; }
@@ -72,6 +72,9 @@ public static class ServerConfigurationService
         catch (DecoderFallbackException) { issues.Add("请将 PalWorldSettings.ini 保存为 UTF-8。"); }
         catch (InvalidOperationException)
         { issues.Add("请检查 PalGameWorldSettings 下的 OptionSettings，确保配置及各键没有重复，括号、逗号和引号完整。"); }
+
+        if (running == false && port is { } restPort && RestListener.IsPortInUse(restPort))
+            issues.Add($"REST 端口 {restPort} 已被占用，请换一个端口。");
 
         return new(paths.SettingsPath, issues.AsReadOnly(), port) { InvalidArguments = invalidArguments, UpdatePending = pending, Revision = revision, HasPassword = hasPassword, Running = running == true };
     }

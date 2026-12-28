@@ -12,6 +12,7 @@ public sealed class ServerMonitor
 
     public bool Connected { get; private set; }
     public bool IdentityFailed => _failures.GetValueOrDefault(RestEndpoint.Info) > 0;
+    public bool HasFailures => _failures.Count > 0;
     public bool Degraded => _failures.Values.Any(count => count >= 2);
 
     public int Failed(RestEndpoint endpoint) => _failures[endpoint] = _failures.GetValueOrDefault(endpoint) + 1;

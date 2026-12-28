@@ -182,7 +182,7 @@
           </Grid.ColumnDefinitions>
           <Button Grid.Column="0" Content="启动当前世界" Click="Start_Click" Style="{StaticResource PrimaryPalButtonStyle}" HorizontalAlignment="Stretch"
                   Visibility="{x:Bind Stopped(ViewModel.IsServerRunning), Mode=OneWay}" IsEnabled="{x:Bind ViewModel.Available, Mode=OneWay}" />
-          <Button Grid.Column="3" Content="切换世界…" Click="ChooseWorld_Click" HorizontalAlignment="Stretch"
+          <Button Grid.Column="3" Content="选世界并启动…" Click="ChooseWorld_Click" HorizontalAlignment="Stretch"
                   Visibility="{x:Bind Stopped(ViewModel.IsServerRunning), Mode=OneWay}" IsEnabled="{x:Bind ViewModel.Available, Mode=OneWay}" />
           <Button Grid.Column="4" Content="安装与更新" Click="OpenSteamUpdate_Click" HorizontalAlignment="Stretch"
                   Visibility="{x:Bind Stopped(ViewModel.IsServerRunning), Mode=OneWay}" IsEnabled="{x:Bind ViewModel.Available, Mode=OneWay}" />

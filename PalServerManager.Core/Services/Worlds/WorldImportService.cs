@@ -4,7 +4,7 @@ using HaoHaoTianTian.PalHR.Models;
 
 namespace HaoHaoTianTian.PalHR.Services;
 
-public enum WorldImportCheckpoint { AfterWorldOptionRename, BeforeProfileWrite, BeforeRegistryCommit }
+public enum WorldImportCheckpoint { AfterWorldOptionRename, BeforeProfileWrite, BeforeRegistryCommit, FileCopied }
 
 /// <summary>Imports an explicitly selected world by verified copy, or safely adopts an existing canonical parked slot.</summary>
 public sealed class WorldImportService(
@@ -73,7 +73,8 @@ public sealed class WorldImportService(
         {
             if (!inPlace)
             {
-                Copy(worldSource, Path.Combine(staging, slot.WorldGuid), cancellationToken);
+                Copy(worldSource, Path.Combine(staging, slot.WorldGuid), cancellationToken,
+                    _ => checkpoint?.Invoke(WorldImportCheckpoint.FileCopied));
                 RequireTree(staging, expected);
             }
             if (IsRunning()) throw new InvalidOperationException("PalServer 已启动，已取消导入。");
@@ -122,7 +123,7 @@ public sealed class WorldImportService(
                     RequireTree(worldSource, sourceHashes);
                 }
                 else if (published) DeleteVerifiedTree(destination, expected);
-                else if (Directory.Exists(staging)) DeleteVerifiedTree(staging, expected);
+                else if (Directory.Exists(staging)) DeleteVerifiedTree(staging, expected, partial: true);
                 settings.RemoveCreatedProfile(slot.Id, createdProfile);
                 if (journalCreated) journal.Complete();
             }

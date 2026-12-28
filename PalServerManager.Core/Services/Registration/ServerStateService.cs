@@ -209,10 +209,7 @@ public sealed class ServerStateService(AppPaths app, SafeFileService files)
             var slotRoot = slot.Id == registry.ActiveSlotId ? context.ServerPaths.ActivePath :
                 Path.Combine(context.ServerPaths.SaveRoot, slot.ParkedFolder);
             var worldRoot = Path.Combine(slotRoot, slot.WorldGuid);
-            var level = new FileInfo(Path.Combine(worldRoot, "Level.sav"));
-            if (new[] { slotRoot, worldRoot, level.FullName }.Any(path => (File.GetAttributes(path) & FileAttributes.ReparsePoint) != 0) ||
-                level.Length == 0)
-                throw new InvalidOperationException($"重新定位的存档 {slot.Id} 含重解析点或 Level.sav 为空。");
+            PathSafety.RejectReparse(worldRoot);
         }
         var active = slots.GetSlot(registry, registry.ActiveSlotId);
         if (Path.Exists(Path.Combine(context.ServerPaths.SaveRoot, active.ParkedFolder)))
@@ -277,8 +274,8 @@ public sealed class ServerStateService(AppPaths app, SafeFileService files)
             var worldRoot = slot.Id == registry.ActiveSlotId ?
                 new ServerPaths(server.ServerRoot).ActivePath :
                 Path.Combine(new ServerPaths(server.ServerRoot).SaveRoot, slot.ParkedFolder);
-            if (checkGameFiles && !File.Exists(Path.Combine(worldRoot, slot.WorldGuid, "Level.sav")))
-                throw new InvalidOperationException($"存档 {slot.Id} 的世界文件不存在。");
+            if (checkGameFiles && WorldDiscoveryService.InvalidSaveFile(Path.Combine(worldRoot, slot.WorldGuid)) is { } invalid)
+                throw new InvalidOperationException($"存档 {slot.Id} 的 {invalid} 缺失、为空或是链接。");
             var profile = await ManagerJson.ReadRequiredAsync<WorldSettingsProfile>(Path.Combine(root, "WorldSettings", $"slot-{slot.Id:D3}.json"), cancellationToken);
             if (profile.SchemaVersion is < 1 or > WorldSettingsService.CurrentProfileSchema ||
                 profile.SlotId != slot.Id || !profile.WorldGuid.Equals(slot.WorldGuid, StringComparison.OrdinalIgnoreCase) ||

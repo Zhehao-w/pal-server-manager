@@ -62,10 +62,11 @@ public sealed partial class SaveSlotService(PalContext context, ServerProcessSer
         {
             cancellationToken.ThrowIfCancellationRequested();
             var path = GetSlotPath(registry, slot.Id);
-            var levelPath = Path.Combine(path, slot.WorldGuid, "Level.sav");
-            if (!File.Exists(levelPath)) return new SaveSlotDisplay(slot.Id, slot.Tag, slot.Id == registry.ActiveSlotId ? "当前" : "待选", slot.WorldGuid, "-", "-", "尚未检测到存档");
-            var level = new FileInfo(levelPath);
-            var playersPath = Path.Combine(path, slot.WorldGuid, "Players");
+            var world = Path.Combine(path, slot.WorldGuid);
+            if (WorldDiscoveryService.InvalidSaveFile(world) is { } invalid)
+                return new SaveSlotDisplay(slot.Id, slot.Tag, "不完整", slot.WorldGuid, "-", "-", $"{invalid} 无效");
+            var level = new FileInfo(Path.Combine(world, "Level.sav"));
+            var playersPath = Path.Combine(world, "Players");
             var playerCount = Directory.Exists(playersPath) ? Directory.EnumerateFiles(playersPath, "*.sav").Count(file => !Path.GetFileName(file).EndsWith("_dps.sav", StringComparison.OrdinalIgnoreCase)) : 0;
             return new SaveSlotDisplay(slot.Id, slot.Tag, slot.Id == registry.ActiveSlotId ? "当前" : "待选", slot.WorldGuid, $"{level.Length / (1024d * 1024d):N2} MB", playerCount.ToString(CultureInfo.InvariantCulture), level.LastWriteTime.ToString("yyyy-MM-dd HH:mm"))
             {
@@ -248,8 +249,7 @@ public sealed partial class SaveSlotService(PalContext context, ServerProcessSer
                 if (worlds.Length > 1 || worlds.Length == 1 && !string.Equals(worlds[0], expected, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidOperationException("新世界目录与 REST UID 不一致，已停止注册以防切错存档。");
                 var world = Path.Combine(context.ServerPaths.ActivePath, expected);
-                if (File.Exists(Path.Combine(world, "Level.sav")) &&
-                    File.Exists(Path.Combine(world, "LevelMeta.sav"))) return;
+                if (WorldDiscoveryService.InvalidSaveFile(world) is null) return;
             }
             await Task.Delay(500, cancellationToken);
         }
@@ -261,8 +261,8 @@ public sealed partial class SaveSlotService(PalContext context, ServerProcessSer
         var slot = GetSlot(registry, slotId);
         var path = PathSafety.RequireInside(context.ServerPaths.SaveRoot, GetSlotPath(registry, slotId));
         if (!Directory.Exists(path)) throw new DirectoryNotFoundException($"找不到存档 {slotId}：{path}");
-        var level = Path.Combine(path, slot.WorldGuid, "Level.sav");
-        if (!File.Exists(level)) throw new FileNotFoundException($"存档 {slotId} 缺少预期的 Level.sav。", level);
+        if (WorldDiscoveryService.InvalidSaveFile(Path.Combine(path, slot.WorldGuid)) is { } invalid)
+            throw new InvalidOperationException($"存档 {slotId} 的 {invalid} 缺失、为空或是链接。");
     }
 
     public static string ValidateTag(string tag)

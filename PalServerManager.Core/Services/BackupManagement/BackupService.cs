@@ -323,7 +323,7 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
     private async Task<string> CreateVerifiedSnapshotAsync(SaveSlotRegistry registry, int slotId, string worldPath,
         string root, string name, string type, string buildId, CancellationToken cancellationToken, IProgress<string>? progress = null)
     {
-        if (!IsValidBackup(worldPath)) throw new InvalidOperationException("当前世界缺少非空 Level.sav，或 Players 路径不是目录。");
+        if (!IsValidBackup(worldPath)) throw new InvalidOperationException("当前世界缺少非空的 Level.sav 和 LevelMeta.sav，或 Players 路径不是目录。");
         var total = PayloadBytes(worldPath);
         EnsureCapacity(root, total);
         Directory.CreateDirectory(root);
@@ -377,7 +377,7 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
 
     private void VerifyPayload(string source, string destination)
     {
-        if (!IsValidBackup(source) || !IsValidBackup(destination)) throw new InvalidOperationException("快照缺少非空 Level.sav，或 Players 路径不是目录。");
+        if (!IsValidBackup(source) || !IsValidBackup(destination)) throw new InvalidOperationException("快照缺少非空的 Level.sav 和 LevelMeta.sav，或 Players 路径不是目录。");
         var expected = PayloadHashes(source);
         var actual = PayloadHashes(destination);
         if (expected.Count != actual.Count || expected.Any(pair => !actual.TryGetValue(pair.Key, out var hash) || hash != pair.Value))
@@ -494,7 +494,7 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
         var source = PathSafety.RequireInside(root, Path.Combine(root, backup.Name));
         if (!string.Equals(Path.GetFullPath(backup.Path), source, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("备份与当前世界不匹配，请重新选择。");
-        if (!IsValidBackup(source)) throw new InvalidOperationException("所选备份不完整，必须包含非空 Level.sav。");
+        if (!IsValidBackup(source)) throw new InvalidOperationException("所选备份不完整，必须包含非空的 Level.sav 和 LevelMeta.sav。");
         return source;
     }
 
@@ -502,8 +502,7 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
         kind == BackupKind.Native ? NativeNameRegex().IsMatch(name) : kind == BackupKind.PreUpdate ? PreUpdateNameRegex().IsMatch(name) : kind == BackupKind.Protection && ProtectionNameRegex().IsMatch(name);
 
     private static bool IsValidBackup(string path) =>
-        File.Exists(Path.Combine(path, "Level.sav")) && new FileInfo(Path.Combine(path, "Level.sav")).Length > 0 &&
-        !File.Exists(Path.Combine(path, "Players"));
+        WorldDiscoveryService.InvalidSaveFile(path) is null && !File.Exists(Path.Combine(path, "Players"));
 
     private static int CountPlayerSaves(string root)
     {

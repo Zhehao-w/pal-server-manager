@@ -81,7 +81,7 @@ public partial class MainViewModel : ObservableObject, IDisposable
     [ObservableProperty] public partial DateTimeOffset ScheduleDate { get; set; } = DateTimeOffset.Now.Date;
     [ObservableProperty] public partial double ScheduleHour { get; set; } = 23;
     [ObservableProperty] public partial double ScheduleMinute { get; set; } = 30;
-    [ObservableProperty] public partial bool SchedulePowerOff { get; set; } = true;
+    [ObservableProperty] public partial bool SchedulePowerOff { get; set; }
     [ObservableProperty] public partial bool IdleShutdownEnabled { get; set; } = true;
     [ObservableProperty] public partial double IdleShutdownMinutes { get; set; } = 15;
     [ObservableProperty] public partial bool IdleShutdownPowerOff { get; set; }
