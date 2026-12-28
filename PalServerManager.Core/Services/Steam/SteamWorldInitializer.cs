@@ -1,4 +1,3 @@
-using System.Net.NetworkInformation;
 using HaoHaoTianTian.PalHR.Models;
 
 namespace HaoHaoTianTian.PalHR.Services;
@@ -23,7 +22,7 @@ public static class SteamWorldInitializer
             processes.RequireStopped();
             if (Directory.Exists(paths.SaveRoot) && Directory.EnumerateFileSystemEntries(paths.SaveRoot).Any())
                 throw new InvalidOperationException("已发现存档，请重新检查并接入，不能重复初始化。");
-            if (IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners().Any(endpoint => endpoint.Port == port))
+            if (RestListener.IsPortInUse(port))
                 throw new InvalidOperationException("REST 端口已被占用，请换一个端口。");
         }
         RequireEmpty();

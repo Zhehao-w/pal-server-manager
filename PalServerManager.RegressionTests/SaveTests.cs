@@ -174,6 +174,13 @@ internal static partial class RegressionCases
             True(File.Exists(unexpected), "unknown file removed");
             File.Delete(unexpected);
             var importer = NewImporter(fixture.Env, fixture.Env.Discovery);
+            using var cancel = new CancellationTokenSource();
+            var interrupted = NewImporter(fixture.Env, fixture.Env.Discovery, point =>
+            {
+                if (point == WorldImportCheckpoint.FileCopied) cancel.Cancel();
+            });
+            await ThrowsAsync<OperationCanceledException>(() => storage.RestoreDeletedAsync(copy, interrupted, cancel.Token));
+            await fixture.Env.Identity.AuditOrThrowAsync(registry);
             var restored = await storage.RestoreDeletedAsync(copy, importer);
             Equal(1, restored.Slot.Id);
             Equal(fixture.ParkedUid, restored.Slot.WorldGuid);
@@ -627,6 +634,9 @@ internal static partial class RegressionCases
         File.Delete(Path.Combine(world, "LevelMeta.sav"));
         await ThrowsAsync<InvalidOperationException>(() => NewImporter(env, discovery).ImportAsync(folder, uid, "tag", choice));
         await File.WriteAllTextAsync(Path.Combine(world, "LevelMeta.sav"), "synthetic-meta");
+        File.WriteAllText(Path.Combine(world, "Level.sav"), "");
+        await ThrowsAsync<InvalidOperationException>(() => NewImporter(env, discovery).ImportAsync(folder, uid, "tag", choice));
+        File.WriteAllText(Path.Combine(world, "Level.sav"), "candidate");
         await ThrowsAsync<InvalidOperationException>(() => NewImporter(env, discovery).ImportAsync(folder, uid, " ", choice));
         foreach (var failure in new[] { WorldImportCheckpoint.BeforeProfileWrite, WorldImportCheckpoint.BeforeRegistryCommit })
         {

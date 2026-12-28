@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.NetworkInformation;
 using System.Runtime.InteropServices;
 using HaoHaoTianTian.PalHR.Models;
 
@@ -6,6 +7,9 @@ namespace HaoHaoTianTian.PalHR.Services;
 
 internal static class RestListener
 {
+    internal static bool IsPortInUse(int port) =>
+        IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners().Any(endpoint => endpoint.Port == port);
+
     // REST always connects to 127.0.0.1. Reject ambiguous owners before sending credentials.
     internal static void RequireOwner(ServerPaths paths, int port)
     {

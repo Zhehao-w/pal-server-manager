@@ -106,10 +106,11 @@ internal static partial class RegressionCases
         Equal(50d, monitor.SampleCpu(next, start.AddSeconds(10))!.Value);
         monitor.Succeeded(RestEndpoint.Info);
         monitor.Failed(RestEndpoint.Players);
+        True(monitor.HasFailures && !monitor.Degraded, "first failed sample was treated as fresh");
         monitor.Failed(RestEndpoint.Players);
         True(monitor.Degraded && monitor.Connected && !monitor.IdentityFailed, "independent REST endpoint states");
         monitor.Succeeded(RestEndpoint.Players);
-        True(!monitor.Degraded, "failure counter did not reset");
+        True(!monitor.HasFailures, "failure counter did not reset");
         True(monitor.SampleCpu(next with { StartedAt = start.AddSeconds(11) }, start.AddSeconds(20)) is null &&
             !monitor.Connected, "server restart reused old samples");
         return Task.CompletedTask;
@@ -275,6 +276,19 @@ internal static partial class RegressionCases
         True(verified.ConnectionStatus.StartsWith("已验证", StringComparison.Ordinal), "valid REST was not verified");
         var mismatch = await ServerConfigurationService.VerifyRunningAsync(ready, rest, new string('F', 32), default);
         True(!mismatch.Passed && mismatch.ConnectionStatus.Contains("不一致", StringComparison.Ordinal), "wrong world's REST result was treated as verified");
+
+        using var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+        await manager.RepairConfigurationAsync(ready, port, "");
+        var busy = await manager.CheckStartupConfigurationAsync();
+        True(!busy.Passed && busy.CanRepair && busy.Issues.Single().Contains(port.ToString()), "occupied REST port passed preflight");
+        await ThrowsAsync<InvalidOperationException>(() => manager.StartActiveAsync());
+        listener.Stop();
+        True((await manager.CheckStartupConfigurationAsync()).Passed, "released REST port still blocked");
+        File.WriteAllText(Path.Combine(fixture.World, "Level.sav"), "");
+        True(!(await manager.CheckStartupConfigurationAsync()).Passed, "empty world passed preflight");
+        await ThrowsAsync<InvalidOperationException>(() => manager.StartActiveAsync());
     });
 
     internal static Task RepairConfigurationAsync() => InTempAsync(async root =>

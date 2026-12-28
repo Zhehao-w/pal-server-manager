@@ -35,7 +35,7 @@ public partial class MainViewModel
                 if (full || wasRunning) await RefreshRosterAsync(null, PlayerPresenceMode.ServerStopped, now, token);
             }
             if (!_monitor.IdentityFailed && !_monitor.Degraded) MonitorError = "";
-            UpdatedAt = $"更新于 {DateTime.Now:HH:mm:ss}";
+            UpdatedAt = _monitor.HasFailures ? "部分数据未更新" : $"更新于 {DateTime.Now:HH:mm:ss}";
             _nextMonitorCycle = now.AddSeconds(10);
         }
         finally { _refreshGate.Release(); }
@@ -150,10 +150,15 @@ public partial class MainViewModel
                 if (current > 0) _shutdown.ResetIdle();
                 PlayerCount = metrics.MaxPlayers is { } max ? $"{current} / {max}" : current.ToString();
             }
+            else PlayerCount = "-";
             if (metrics.UptimeSeconds is { } seconds) Uptime = FormatDuration(TimeSpan.FromSeconds(seconds));
             MarkRestSuccess(RestEndpoint.Metrics);
         }
-        catch (Exception exception) when (exception is not OperationCanceledException) { MarkRestFailure(RestEndpoint.Metrics, exception); }
+        catch (Exception exception) when (exception is not OperationCanceledException)
+        {
+            PlayerCount = Fps = FrameTime = "-";
+            MarkRestFailure(RestEndpoint.Metrics, exception);
+        }
         finally { _nextMetrics = DateTimeOffset.Now.AddSeconds(20); }
     }
 

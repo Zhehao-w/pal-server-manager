@@ -47,6 +47,7 @@ public sealed class ServerManagerService(
                 {
                     "DedicatedServerNameMismatch" or "DedicatedServerNameInvalid" => "GameUserSettings.ini 的 DedicatedServerName 缺失或与当前世界 UID 不一致。",
                     "InterruptedOperation" => "存在未完成的存档操作，请先检查事务记录。",
+                    "InvalidSaveFile" => issue.Message,
                     "ProfileIdentity" => "存档设置无效或与登记的世界 UID 不一致。",
                     _ => "存档目录或世界 UID 与登记不一致，请检查是否有缺失或重复的世界。"
                 }).Distinct();

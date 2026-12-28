@@ -51,6 +51,8 @@ public sealed partial class WorldIdentityAuditService(
                 .Select(Path.GetFileName).Where(name => name is not null && WorldUidRegex().IsMatch(name)).Cast<string>().ToArray();
             if (!actualWorlds.Contains(slot.WorldGuid, StringComparer.OrdinalIgnoreCase))
                 result.Issues.Add(new("DirectoryUidMismatch", $"存档 {slot.Id} · {slot.Tag} 的目录不包含登记的世界 UID {slot.WorldGuid}；实际检测到：{string.Join(", ", actualWorlds.DefaultIfEmpty("无"))}。"));
+            else if (WorldDiscoveryService.InvalidSaveFile(Path.Combine(path, slot.WorldGuid!)) is { } invalid)
+                result.Issues.Add(new("InvalidSaveFile", $"存档 {slot.Id} 的 {invalid} 缺失、为空或是链接。"));
             if (actualWorlds.Length != 1)
                 result.Issues.Add(new("AmbiguousWorldDirectory", $"存档 {slot.Id} · {slot.Tag} 应只包含一个世界 UID 目录，实际为 {actualWorlds.Length} 个。"));
             try

@@ -147,6 +147,10 @@ internal static partial class RegressionCases
         await ThrowsAsync<InvalidOperationException>(() => env.Backups.RestoreAsync(registry, snapshot));
         await ThrowsAsync<InvalidOperationException>(() => manager.RestoreBackupAsync(slot.Id,
             native with { RestoreWorldSettings = true }, false));
+        File.Delete(Path.Combine(native.Path, "LevelMeta.sav"));
+        True(!(await env.Backups.ListAsync(registry)).Any(x => x.Path == native.Path), "incomplete backup offered for restore");
+        await ThrowsAsync<InvalidOperationException>(() => manager.RestoreBackupAsync(slot.Id, native, false));
+        Equal("synthetic-meta", File.ReadAllText(Path.Combine(world, "LevelMeta.sav")));
         Equal("live", await File.ReadAllTextAsync(Path.Combine(world, "Level.sav")));
         True(!File.Exists(env.Context.StatePaths.PendingOperationPath), "invalid backup began restore transaction");
         True(!(await env.Backups.ListAsync(registry)).Any(x => x.Kind == BackupKind.Protection), "invalid backup created protection snapshot");

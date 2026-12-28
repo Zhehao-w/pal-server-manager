@@ -144,10 +144,10 @@ public sealed partial class WorldDiscoveryService(ServerPaths server, ServerStat
             if (slot is not null && !uid.Equals(slot.WorldGuid, StringComparison.OrdinalIgnoreCase))
                 return Result(uid, WorldDiscoveryStatus.RegisteredIdentityMismatch,
                     $"磁盘 UID {uid} 与登记 UID {slot.WorldGuid} 不一致；不能自动重认。 ", worldPath: uidPath);
-            var (missing, worldOption) = InspectRequiredFiles(uidPath);
-            if (missing.Length > 0)
+            var worldOption = InspectWorldOptions(uidPath);
+            if (InvalidSaveFile(uidPath) is { } invalid)
                 return Result(uid, slot is null ? WorldDiscoveryStatus.Incomplete : WorldDiscoveryStatus.RegisteredIncomplete,
-                    "缺少 " + string.Join("、", missing) + "。 ", worldPath: uidPath);
+                    $"{invalid} 缺失、为空或是链接。", worldPath: uidPath);
             if (slot is not null) return Result(uid, WorldDiscoveryStatus.RegisteredHealthy, "登记身份及必要文件一致。", worldOption, uidPath);
             if (name == "0" && registry is not null)
                 return Result(uid, WorldDiscoveryStatus.Ignored, "未登记的 active 目录不能作为附加世界导入。", worldOption, uidPath);
@@ -165,10 +165,10 @@ public sealed partial class WorldDiscoveryService(ServerPaths server, ServerStat
         try
         {
             if (HasReparsePoint(path)) throw new InvalidOperationException("世界 UID 目录是重解析点。");
-            var (missing, worldOption) = InspectRequiredFiles(path);
-            return missing.Length > 0
+            var worldOption = InspectWorldOptions(path);
+            return InvalidSaveFile(path) is { } invalid
                 ? new(uid, path, uid.ToUpperInvariant(), null, null, WorldDiscoveryStatus.Incomplete,
-                    "缺少 " + string.Join("、", missing) + "。", WorldPath: path)
+                    $"{invalid} 缺失、为空或是链接。", WorldPath: path)
                 : new(uid, path, uid.ToUpperInvariant(), null, null, WorldDiscoveryStatus.Importable,
                     "可导入的世界 UID 目录。", worldOption, WorldPath: path);
         }
@@ -179,11 +179,19 @@ public sealed partial class WorldDiscoveryService(ServerPaths server, ServerStat
         }
     }
 
-    private static (string[] Missing, bool WorldOption) InspectRequiredFiles(string uidPath)
+    internal static string? InvalidSaveFile(string world)
     {
-        var required = new[] { "Level.sav", "LevelMeta.sav" };
-        var missing = required.Where(file => !File.Exists(Path.Combine(uidPath, file))).ToArray();
-        foreach (var name in required.Concat(["WorldOption.sav", "WorldOptions.sav"]))
+        foreach (var name in new[] { "Level.sav", "LevelMeta.sav" })
+        {
+            var file = new FileInfo(Path.Combine(world, name));
+            if (!file.Exists || (file.Attributes & FileAttributes.ReparsePoint) != 0 || file.Length == 0) return name;
+        }
+        return null;
+    }
+
+    private static bool InspectWorldOptions(string uidPath)
+    {
+        foreach (var name in new[] { "WorldOption.sav", "WorldOptions.sav" })
         {
             var path = Path.Combine(uidPath, name);
             if (File.Exists(path) && HasReparsePoint(path))
@@ -192,8 +200,8 @@ public sealed partial class WorldDiscoveryService(ServerPaths server, ServerStat
         var players = Path.Combine(uidPath, "Players");
         if (Directory.Exists(players) && HasReparsePoint(players))
             throw new InvalidOperationException("Players 目录是重解析点。");
-        return (missing, File.Exists(Path.Combine(uidPath, "WorldOption.sav")) ||
-            File.Exists(Path.Combine(uidPath, "WorldOptions.sav")));
+        return File.Exists(Path.Combine(uidPath, "WorldOption.sav")) ||
+            File.Exists(Path.Combine(uidPath, "WorldOptions.sav"));
     }
 
     private static bool IsSameSource(WorldObservation disk, WorldObservation source) =>
