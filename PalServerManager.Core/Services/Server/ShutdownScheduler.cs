@@ -1,4 +1,8 @@
+using HaoHaoTianTian.PalHR.Models;
+
 namespace HaoHaoTianTian.PalHR.Services;
+
+public sealed record ScheduledShutdown(DateTimeOffset At, ServerProcessSnapshot Server);
 
 /// <summary>Only a continuous series of fresh, empty player lists permits idle shutdown.</summary>
 public sealed class ShutdownScheduler
@@ -8,13 +12,13 @@ public sealed class ShutdownScheduler
     private static readonly int[] Warnings = [600, 300, 60, 10];
     private int _nextWarning;
     public DateTimeOffset? IdleDeadline { get; private set; }
-    public DateTimeOffset? ScheduledAt { get; private set; }
+    public ScheduledShutdown? Scheduled { get; private set; }
 
-    public void Schedule(DateTimeOffset? target, DateTimeOffset? now = null)
+    public void Schedule(ScheduledShutdown? target, DateTimeOffset? now = null)
     {
         _nextWarning = 0;
-        if (target is { } due && now is { } start) SkipElapsedWarnings((due - start).TotalSeconds);
-        ScheduledAt = target;
+        if (target is { } due && now is { } start) SkipElapsedWarnings((due.At - start).TotalSeconds);
+        Scheduled = target;
         ResetIdle();
     }
 
@@ -26,8 +30,8 @@ public sealed class ShutdownScheduler
     // A stalled UI clock must not broadcast several obsolete countdowns after resuming.
     public int? TakeWarning(DateTimeOffset now)
     {
-        if (ScheduledAt is not { } target) return null;
-        var remaining = (target - now).TotalSeconds;
+        if (Scheduled is not { } target) return null;
+        var remaining = (target.At - now).TotalSeconds;
         var previous = _nextWarning;
         SkipElapsedWarnings(remaining);
         return remaining > 0 && previous != _nextWarning ? (int)Math.Ceiling(remaining) : null;
@@ -37,7 +41,7 @@ public sealed class ShutdownScheduler
 
     public void Observe(DateTimeOffset now, int count, TimeSpan duration)
     {
-        if (count != 0 || ScheduledAt is not null)
+        if (count != 0 || Scheduled is not null)
         {
             ResetIdle();
             return;

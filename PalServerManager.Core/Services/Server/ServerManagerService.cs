@@ -74,9 +74,9 @@ public sealed class ServerManagerService(
     public Task SaveAsync(CancellationToken ct = default) => RunExclusiveAsync("保存世界", async token =>
     { await RequireManagedServerAsync(token); await SaveWorldAsync(token); await log.WriteAsync("World save completed.", token); }, ct);
 
-    public Task SaveAndStopAsync(bool powerOff, CancellationToken ct = default) => RunExclusiveAsync("保存并关服", async token =>
+    public Task SaveAndStopAsync(bool powerOff, CancellationToken ct = default, ServerProcessSnapshot? expected = null) => RunExclusiveAsync("保存并关服", async token =>
     {
-        var stopped = await SaveAndStopCoreAsync(token);
+        var stopped = await SaveAndStopCoreAsync(token, expected: expected);
         if (!powerOff) return;
         if (!stopped) throw new InvalidOperationException("服务器没有运行，已取消关闭电脑。");
         await power.ScheduleShutdownAsync();
@@ -184,12 +184,18 @@ public sealed class ServerManagerService(
     public Task RunExclusiveAsync(string description, Func<CancellationToken, Task> operation, CancellationToken ct = default) =>
         RunExclusiveAsync(description, async token => { await operation(token); return true; }, ct);
 
-    private async Task<bool> SaveAndStopCoreAsync(CancellationToken ct, string message = "Server maintenance: shutting down in 10 seconds.")
+    private async Task<bool> SaveAndStopCoreAsync(CancellationToken ct, string message = "Server maintenance: shutting down in 10 seconds.",
+        ServerProcessSnapshot? expected = null)
     {
-        if (!processes.GetSnapshot().IsRunning) return false;
+        var server = processes.GetSnapshot();
+        if (expected != null && !server.SameInstance(expected))
+            throw new InvalidOperationException("服务器已停止或重启，已取消自动关服。");
+        if (!server.IsRunning) return false;
         var uid = await RequireManagedServerAsync(ct);
         await SaveWorldAsync(ct);
         await rest.RequireWorldAsync(uid, ct);
+        if (!server.SameInstance(processes.GetSnapshot()))
+            throw new InvalidOperationException("保存期间服务器已停止或重启，已取消关服。");
         await rest.ShutdownAsync(10, message, ct);
         await processes.WaitForExitAsync(TimeSpan.FromMinutes(3), ct);
         keepAwake.SetRunning(false);

@@ -11,7 +11,7 @@ public partial class MainViewModel
     [RelayCommand]
     private async Task SetScheduleAsync()
     {
-        if (IsBusy || !IsServerRunning) return;
+        if (IsBusy || _monitor.Current is not { } server) return;
         if (double.IsNaN(ScheduleHour) || double.IsNaN(ScheduleMinute))
         {
             StatusMessage = "请输入完整的预约小时和分钟。";
@@ -25,10 +25,10 @@ public partial class MainViewModel
         var target = new DateTimeOffset(localDateTime, TimeZoneInfo.Local.GetUtcOffset(localDateTime));
         if (target <= DateTimeOffset.Now)
         {
-            ShowError("预约时间必须晚于现在。");
+            StatusMessage = "预约时间必须晚于现在。";
             return;
         }
-        _shutdown.Schedule(target, DateTimeOffset.Now);
+        _shutdown.Schedule(new(target, server), DateTimeOffset.Now);
         HasSchedule = true;
         var action = SchedulePowerOff ? "保存、关服并关闭电脑" : "保存并关服，电脑保持开启";
         StatusMessage = $"已预约 {target:yyyy-MM-dd HH:mm}：{action}。";
@@ -91,7 +91,7 @@ public partial class MainViewModel
     private async Task TickShutdownAsync(DateTimeOffset now, CancellationToken token)
     {
         _shutdown.ExpireStaleSample(now);
-        if (_shutdown.ScheduledAt is { } scheduled)
+        if (_shutdown.Scheduled is { At: var scheduled, Server: var server })
         {
             var remaining = scheduled - now;
             AutomationSummary = $"预约 {scheduled:MM-dd HH:mm} · 剩余 {FormatCountdown(remaining)}" +
@@ -103,7 +103,7 @@ public partial class MainViewModel
                 var powerOff = SchedulePowerOff;
                 ClearSchedule();
                 await RunOperationAsync(powerOff ? "预约保存关服并关闭电脑" : "预约保存并关服",
-                    ct => _manager.SaveAndStopAsync(powerOff, ct));
+                    ct => _manager.SaveAndStopAsync(powerOff, ct, server));
             }
             return;
         }
@@ -124,7 +124,7 @@ public partial class MainViewModel
         if (Operating || !IsServerRunning || !IdleShutdownEnabled || _shutdown.IdleDeadline != deadline) return;
         var power = IdleShutdownPowerOff;
         if (!await RunOperationAsync(power ? "空服保存关服并关闭电脑" : "空服保存并关服",
-            ct => _manager.SaveAndStopAsync(power, ct)))
+            ct => _manager.SaveAndStopAsync(power, ct, _monitor.Current)))
         {
             _shutdown.RetryIdle(DateTimeOffset.Now);
             if (_shutdown.IdleDeadline is not null) ShowError(OperationError + " 若持续无人在线，将在 5 分钟后重试。");
@@ -187,6 +187,7 @@ public partial class MainViewModel
     {
         _shutdown.Schedule(null);
         HasSchedule = false;
+        SchedulePowerOff = false;
     }
 
     private void QueueSettings()
