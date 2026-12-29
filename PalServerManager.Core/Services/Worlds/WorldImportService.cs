@@ -1,5 +1,4 @@
 using static HaoHaoTianTian.PalHR.Services.FileTreeService;
-using System.Text.RegularExpressions;
 using HaoHaoTianTian.PalHR.Models;
 
 namespace HaoHaoTianTian.PalHR.Services;
@@ -34,11 +33,9 @@ public sealed class WorldImportService(
         var candidate = await RequireCandidateAsync(registry, selectedPath, expectedUid, cancellationToken);
         var canonical = TryGetCanonicalAdoption(candidate, registry);
         var inPlace = canonical.HasValue;
-        if (!inPlace && (registry.NextSlotId <= registry.Slots.Max(slot => slot.Id) || registry.NextSlotId == int.MaxValue))
-            throw new InvalidOperationException("NextSlotId 无效，不能安全分配新编号。");
         var normalizedTag = canonical?.Tag ?? SaveSlotService.ValidateTag(tag);
-        var id = canonical?.Id ?? restoredId ?? registry.NextSlotId;
-        if (restoredId != null && (id < 0 || id >= registry.NextSlotId || registry.Slots.Any(s => s.Id == id)))
+        var id = canonical?.Id ?? restoredId ?? SaveSlotService.NextFreeId(context.ServerPaths.SaveRoot, registry);
+        if (restoredId != null && !registry.CanRestoreId(id))
             throw new InvalidOperationException("原存档编号无法安全复用，请核对登记。");
         var folderName = SaveSlotService.NewParkedFolderName(id, normalizedTag);
         var destination = PathSafety.RequireInside(context.ServerPaths.SaveRoot,
@@ -146,23 +143,14 @@ public sealed class WorldImportService(
         return new(slot, warning);
     }
 
-    private (int Id, string Tag)? TryGetCanonicalAdoption(WorldObservation candidate, SaveSlotRegistry registry)
+    public (int Id, string Tag)? TryGetCanonicalAdoption(WorldObservation candidate, SaveSlotRegistry registry)
     {
         var saveRoot = Path.GetFullPath(context.ServerPaths.SaveRoot).TrimEnd(Path.DirectorySeparatorChar);
         var source = Path.GetFullPath(candidate.FolderPath).TrimEnd(Path.DirectorySeparatorChar);
-        if (!string.Equals(Path.GetDirectoryName(source), saveRoot, StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(Path.GetFileName(source), "0", StringComparison.OrdinalIgnoreCase)) return null;
-        var match = CanonicalFolderRegex.Match(Path.GetFileName(source));
-        if (!match.Success || !int.TryParse(match.Groups[1].Value, out var id) || id < 0 || id == int.MaxValue)
-            return null;
-        var tag = SaveSlotService.ValidateTag(match.Groups[2].Value);
-        if (!string.Equals(SaveSlotService.NewParkedFolderName(id, tag), Path.GetFileName(source), StringComparison.Ordinal))
-            return null;
-        // An occupied number remains registry authority; use the ordinary copy import with NextSlotId.
-        return registry.Slots.Any(slot => slot.Id == id) ? null : (id, tag);
+        if (!string.Equals(Path.GetDirectoryName(source), saveRoot, StringComparison.OrdinalIgnoreCase)) return null;
+        var parked = SaveSlotService.ParseParkedFolder(Path.GetFileName(source));
+        return parked is { } folder && !registry.Slots.Any(slot => slot.Id == folder.Id) ? folder : null;
     }
-
-    private static readonly Regex CanonicalFolderRegex = new("^0 - Slot ([0-9]{3,}) - (.+)$", RegexOptions.CultureInvariant);
 
     private string? CleanupCurrentSaveGamesSource(WorldObservation candidate, Dictionary<string, string> sourceHashes,
         string destination, Dictionary<string, string> expected)

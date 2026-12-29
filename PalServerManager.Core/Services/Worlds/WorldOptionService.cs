@@ -22,13 +22,6 @@ public sealed class WorldOptionService(SaveSlotService slots, LoggingService log
         return result;
     }
 
-    public async Task<string> BackupAndDisableAsync(WorldOptionConflict conflict, CancellationToken cancellationToken = default)
-    {
-        var disabled = Disable(conflict);
-        await LogDisabledAsync(conflict, disabled, cancellationToken);
-        return disabled;
-    }
-
     public static string DisabledPath(WorldOptionConflict conflict) =>
         conflict.FilePath + $".disabled-{DateTime.Now:yyyyMMdd-HHmmss}-{Guid.NewGuid():N}";
 

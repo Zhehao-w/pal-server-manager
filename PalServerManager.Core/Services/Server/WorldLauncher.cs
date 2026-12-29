@@ -139,7 +139,7 @@ public sealed class WorldLauncher(
         var registry = await slots.LoadAsync(ct);
         await identity.AuditOrThrowAsync(registry, cancellationToken: ct);
         var current = slots.GetSlot(registry, registry.ActiveSlotId);
-        var newId = registry.NextSlotId; while (registry.Slots.Any(slot => slot.Id == newId)) newId++;
+        var newId = SaveSlotService.NextFreeId(context.ServerPaths.SaveRoot, registry);
         var profilePath = worldSettings.GetProfilePath(newId);
         if (File.Exists(profilePath) || Directory.Exists(profilePath))
             throw new IOException($"新存档 {newId} 的世界设置路径已存在，已保留原有内容。请先检查该 profile。");

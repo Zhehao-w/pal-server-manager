@@ -272,6 +272,30 @@ public sealed partial class SaveSlotService(PalContext context, ServerProcessSer
         return value;
     }
 
+    [GeneratedRegex("^0 - Slot ([0-9]{3,}) - (.+)$", RegexOptions.CultureInvariant)]
+    private static partial Regex ParkedFolderRegex();
+
+    internal static (int Id, string Tag)? ParseParkedFolder(string name)
+    {
+        var match = ParkedFolderRegex().Match(name);
+        if (!match.Success || !int.TryParse(match.Groups[1].Value, out var id) || id == int.MaxValue) return null;
+        var tag = match.Groups[2].Value;
+        return NewParkedFolderName(id, tag) == name ? (id, tag) : null;
+    }
+
+    internal static int NextFreeId(string saveRoot, SaveSlotRegistry? registry = null)
+    {
+        var next = registry?.NextSlotId ?? 0;
+        if (registry != null && registry.Slots.Any(slot => slot.Id >= next))
+            throw new InvalidOperationException("NextSlotId 无效，不能安全分配新编号。");
+        // Parked worlds can be present before their first registration.
+        var parked = Directory.EnumerateDirectories(saveRoot)
+            .Select(path => ParseParkedFolder(Path.GetFileName(path))?.Id).ToHashSet();
+        while (parked.Contains(next)) next++;
+        if (next == int.MaxValue) throw new InvalidOperationException("无法分配新存档编号。");
+        return next;
+    }
+
     public static string NewParkedFolderName(int slotId, string tag)
     {
         var label = tag.Trim();

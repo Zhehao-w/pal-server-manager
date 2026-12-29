@@ -88,7 +88,7 @@ public partial class MainViewModel
             _shutdown.ResetIdle();
             throw;
         }
-        var changed = !_monitor.SameInstance(snapshot);
+        var changed = !snapshot.SameInstance(_monitor.Current);
         IsServerRunning = snapshot.IsRunning;
         ServerState = snapshot.IsRunning ? "运行中" : "已关闭";
         if (snapshot.IsRunning)
@@ -110,6 +110,11 @@ public partial class MainViewModel
         {
             _nextMetrics = DateTimeOffset.MinValue;
             _shutdown.ResetIdle();
+            if (HasSchedule)
+            {
+                ClearSchedule();
+                StatusMessage = "服务器已停止或重启，已取消原预约。";
+            }
         }
     }
 

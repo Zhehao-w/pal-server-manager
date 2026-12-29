@@ -81,9 +81,9 @@ internal static partial class RegressionCases
         Equal(Directory.EnumerateFiles(snapshots.BackupRoot, "*", SearchOption.AllDirectories)
             .Sum(file => new FileInfo(file).Length), total);
         var listing = await snapshots.StorageAsync();
-        await ThrowsAsync<InvalidOperationException>(() => snapshots.RemoveOldAsync(listing.First(x => x.Entry.Kind == BackupKind.Native)));
+        await ThrowsAsync<InvalidOperationException>(() => snapshots.RemoveBatchAsync([listing.First(x => x.Entry.Kind == BackupKind.Native)]));
         var old = listing.Single(x => x.Entry.Path == first.Path);
-        await ThrowsAsync<InvalidOperationException>(() => snapshots.RemoveOldAsync(old));
+        await ThrowsAsync<InvalidOperationException>(() => snapshots.RemoveBatchAsync([old]));
         await Task.Delay(30);
         var latest = await snapshots.CreatePreUpdateSnapshotAsync(registry, registry.ActiveSlotId, "new");
         Directory.SetLastWriteTimeUtc(first.Path, DateTime.UtcNow.AddDays(1));
@@ -92,10 +92,10 @@ internal static partial class RegressionCases
         var level = Path.Combine(latest.Path, "Level.sav");
         var original = await File.ReadAllBytesAsync(level);
         await File.AppendAllTextAsync(level, "corrupt");
-        await ThrowsAsync<InvalidOperationException>(() => snapshots.RemoveOldAsync(selected));
+        await ThrowsAsync<InvalidOperationException>(() => snapshots.RemoveBatchAsync([selected]));
         True(Directory.Exists(first.Path), "removed good snapshot with corrupt successor");
         await File.WriteAllBytesAsync(level, original);
-        await snapshots.RemoveOldAsync(selected);
+        await snapshots.RemoveBatchAsync([selected]);
         True(!Directory.Exists(first.Path) && Directory.Exists(latest.Path), "wrong snapshot cleaned");
     });
 

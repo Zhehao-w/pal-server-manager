@@ -121,7 +121,7 @@ public sealed partial class WorldDiscoveryService(ServerPaths server, ServerStat
 
     private static WorldObservation InspectFolder(string root, string path, string name, SaveSlot? slot, SaveSlotRegistry? registry)
     {
-        var unusual = name != "0" && !CanonicalNameRegex().IsMatch(name);
+        var unusual = name != "0" && SaveSlotService.ParseParkedFolder(name) is null;
         WorldObservation Result(string? uid, WorldDiscoveryStatus status, string reason, bool hasOption = false, string? worldPath = null) =>
             new(name, path, uid, slot?.Id, slot?.Tag, status, reason, hasOption, unusual, worldPath);
         try
@@ -258,5 +258,4 @@ public sealed partial class WorldDiscoveryService(ServerPaths server, ServerStat
         name.StartsWith("rollback-", StringComparison.OrdinalIgnoreCase);
 
     [GeneratedRegex("^[0-9A-Fa-f]{32}$", RegexOptions.CultureInvariant)] private static partial Regex UidRegex();
-    [GeneratedRegex("^0 - Slot [0-9]{3,} - .+$", RegexOptions.CultureInvariant)] private static partial Regex CanonicalNameRegex();
 }

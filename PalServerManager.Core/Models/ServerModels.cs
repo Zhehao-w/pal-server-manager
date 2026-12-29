@@ -5,7 +5,11 @@ public sealed record ServerProcessSnapshot(
     IReadOnlyList<int> ProcessIds,
     double TotalCpuSeconds,
     double MemoryMb,
-    DateTimeOffset? StartedAt);
+    DateTimeOffset? StartedAt)
+{
+    public bool SameInstance(ServerProcessSnapshot? other) =>
+        IsRunning && other is { IsRunning: true } && StartedAt == other.StartedAt && ProcessIds.SequenceEqual(other.ProcessIds);
+}
 
 public sealed record RestConfiguration(string Password, int Port);
 
