@@ -99,9 +99,6 @@ public sealed class PalWorldIniDocument
         return entry is not null;
     }
 
-    public string GetRequiredValue(string key) =>
-        TryGetValue(key, out var value) ? value : throw new InvalidOperationException($"配置中缺少设置 {key}。 ");
-
     public void SetValue(string key, string value)
     {
         if (string.IsNullOrWhiteSpace(key) || key.Contains('=')) throw new ArgumentException("配置键无效。", nameof(key));

@@ -63,7 +63,7 @@ internal static partial class RegressionCases
         const string activeUid = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
         const string parkedUid = "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
         var active = Path.Combine(serverRoot, "Pal", "Saved", "SaveGames", "0", activeUid);
-        var parked = Path.Combine(serverRoot, "Pal", "Saved", "SaveGames", "0 - Slot 002 - Other", parkedUid);
+        var parked = Path.Combine(serverRoot, "Pal", "Saved", "SaveGames", "0 - Slot 000 - 世界 0", parkedUid);
         CreateWorld(active, "active-save"); CreateWorld(parked, "parked-save");
         await WriteSyntheticIniAsync(serverRoot);
         var saveRoot = new ServerPaths(serverRoot).SaveRoot;
@@ -75,11 +75,11 @@ internal static partial class RegressionCases
         var state = ServerStatePaths.ForRegisteredServer(app, server);
         var registry = JsonSerializer.Deserialize<SaveSlotRegistry>(await File.ReadAllTextAsync(state.RegistryPath))!;
         Equal(1, registry.Slots.Count);
-        Equal(0, registry.ActiveSlotId);
-        Equal(SaveSlotService.NewParkedFolderName(0, "世界 0"), registry.Slots.Single().ParkedFolder);
-        True(File.Exists(state.WorldProfilePath(0)), "active world profile missing");
+        Equal(1, registry.ActiveSlotId);
+        Equal(2, registry.NextSlotId);
+        Equal(SaveSlotService.NewParkedFolderName(1, "世界 1"), registry.Slots.Single().ParkedFolder);
         EqualFileSnapshots(before, SnapshotFiles(saveRoot));
-        var profile = JsonSerializer.Deserialize<WorldSettingsProfile>(await File.ReadAllTextAsync(state.WorldProfilePath(0)))!;
+        var profile = JsonSerializer.Deserialize<WorldSettingsProfile>(await File.ReadAllTextAsync(state.WorldProfilePath(registry.ActiveSlotId)))!;
         Equal(SyntheticProfileValues()["ExpRate"], profile.Values["ExpRate"]);
         var discovered = await new WorldDiscoveryService(new ServerPaths(serverRoot), state).ScanAsync(registry);
         Equal(WorldDiscoveryStatus.Importable, discovered.Worlds.Single(world => world.WorldUid == parkedUid).Status);
@@ -163,9 +163,6 @@ internal static partial class RegressionCases
             Equal(snapshot, copy.Entry.Path);
             var archived = (await storage.StorageAsync()).Single(x => x.Entry.Path == history.Path);
             Equal(0, new BackupRetention().Plan([archived, copy], DateTimeOffset.Now.AddYears(1)).Count);
-            await storage.RemoveBatchAsync([archived]);
-            True(!Directory.Exists(history.Path) && Directory.Exists(snapshot), "wrong archive removed");
-            Equal(0, new BackupRetention().Plan([copy], DateTimeOffset.Now.AddYears(1)).Count);
             var unexpected = Path.Combine(snapshot, "unrelated.txt");
             await File.WriteAllTextAsync(unexpected, "preserve");
             var changed = (await storage.StorageAsync()).Single(x => x.Entry.Kind == BackupKind.DeletedWorld);
@@ -198,6 +195,21 @@ internal static partial class RegressionCases
             True(!copy.CanRestore, "duplicate restore offered");
             await storage.RemoveBatchAsync([copy]);
             True(!Directory.Exists(snapshot), "manual removal did not remove deleted-world archive");
+
+            // Reusing a number and reusing a UID are different from restoring the original pair.
+            await service.DeleteAsync(1, fixture.ParkedUid);
+            var other = new string('C', 32);
+            var choice = new ExistingWorldSettingsChoice(ExistingWorldSettingsMode.ActiveProfile);
+            CreateWorld(Path.Combine(fixture.ParkedPath, other));
+            await importer.ImportAsync(fixture.ParkedPath, other, "other", choice);
+            True(!(await storage.StorageAsync()).Single(x => x.Entry.Kind == BackupKind.DeletedWorld).CanRestore, "occupied number offered");
+            var external = Path.Combine(root, fixture.ParkedUid);
+            CreateWorld(external);
+            var imported = await importer.ImportAsync(external, fixture.ParkedUid, "new", choice);
+            var current = await fixture.Env.Slots.SwitchAsync(await fixture.Env.Slots.LoadAsync(), imported.Slot.Id);
+            True(!(await storage.ListAsync(current)).Any(x => x.Path == history.Path), "old slot offered for rollback");
+            await storage.RemoveBatchAsync([archived]);
+            True(!Directory.Exists(history.Path) && Directory.Exists(external), "wrong archive removed");
         });
         await InTempAsync(async root =>
         {

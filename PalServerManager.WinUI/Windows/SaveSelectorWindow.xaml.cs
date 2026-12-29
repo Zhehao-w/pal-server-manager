@@ -364,7 +364,9 @@ public sealed partial class SaveSelectorWindow : Window
     private async Task<(string? SingleTag, ExistingWorldSettingsChoice Source)?> ChooseImportAsync(
         SaveSlotRegistry registry, IReadOnlyList<WorldObservation> candidates)
     {
-        var tag = new TextBox { Header = "管理标签", Text = candidates.Count == 1 ? DefaultImportTag(candidates[0]) : "", MaxLength = 40 };
+        var parked = candidates.Count == 1 ? _importer.TryGetCanonicalAdoption(candidates[0], registry) : null;
+        var tag = new TextBox { Header = "管理标签", IsReadOnly = parked.HasValue, MaxLength = 40,
+            Text = parked?.Tag ?? (candidates.Count == 1 ? DefaultImportTag(candidates[0]) : "") };
         var sources = new[]
         {
             new ImportSourceOption(ExistingWorldSettingsMode.ActiveProfile, "复制当前存档的设置（推荐）"),
@@ -387,10 +389,12 @@ public sealed partial class SaveSelectorWindow : Window
             : $"已选择 {candidates.Count} 个世界；各自标签取来源文件夹名称，之后可用“修改标签”调整。", TextWrapping = TextWrapping.Wrap });
         if (candidates.Count == 1) form.Children.Add(tag);
         form.Children.Add(source); form.Children.Add(sourceSlot);
-        form.Children.Add(new TextBlock { Text = "将复制并校验世界文件，再登记规范停放目录。外部来源保持不变；当前 SaveGames 内的旧来源在成功登记后才会尝试清理。不会改动全局服务器设置。",
+        form.Children.Add(new TextBlock { Text = parked.HasValue
+            ? "此存档将在原目录登记，保留原编号和标签。登记后可修改标签。"
+            : "空闲编号的规范停放目录可原地登记。其他来源将复制并校验，当前 SaveGames 内的旧来源在成功登记后才会尝试清理。",
             TextWrapping = TextWrapping.Wrap, Foreground = (Brush)Application.Current.Resources["PalMutedTextBrush"] });
         if (candidates.Any(candidate => candidate.HasWorldOption))
-            form.Children.Add(new TextBlock { Text = "检测到 WorldOption.sav / WorldOptions.sav：导入的副本会保留原字节并可逆地停用，外部来源不变。",
+            form.Children.Add(new TextBlock { Text = "检测到 WorldOption.sav / WorldOptions.sav：登记时会保留原文件并改名停用，外部来源不变。",
                 TextWrapping = TextWrapping.Wrap, Foreground = (Brush)Application.Current.Resources["PalMintBrush"] });
         var dialog = new ContentDialog { XamlRoot = RootGrid.XamlRoot, Title = "导入现有存档", Content = form,
             PrimaryButtonText = "继续", CloseButtonText = "取消", DefaultButton = ContentDialogButton.Close, MinWidth = Math.Clamp(RootGrid.ActualWidth - 72, 240, 520) };
@@ -401,7 +405,7 @@ public sealed partial class SaveSelectorWindow : Window
         if (selectedMode == ExistingWorldSettingsMode.Custom)
         {
             var active = registry.Slots.Single(slot => slot.Id == registry.ActiveSlotId);
-            var session = await _worldSettings.CreateDraftSessionAsync(NewWorldSettingsMode.CopyCurrent, active, null);
+            var session = await _worldSettings.CreateDraftSessionAsync(NewWorldSettingsMode.CopyCurrent, active, null, existingGlobals: []);
             var result = await WorldSettingsEditorDialog.ShowAsync(RootGrid.XamlRoot, session, _worldSettings,
                 serverRunning: false, allowRestart: false, includeGlobalSettings: false, existingWorldImport: true);
             if (result is null) return null;
@@ -418,7 +422,7 @@ public sealed partial class SaveSelectorWindow : Window
         }
         else choice = new(selectedMode, SourceSlotId: selectedMode == ExistingWorldSettingsMode.OtherProfile
             ? (sourceSlot.SelectedItem as SaveSlot)?.Id : null);
-        if (!await ShowConfirmationAsync("确认导入", $"将复制并登记 {candidates.Count} 个世界到当前服务器的规范停放目录。\n设置来源：{((ImportSourceOption)source.SelectedItem).Label}\n\n外部来源不会被修改；当前 SaveGames 内的非规范来源仅在成功登记后清理。不会修改全局服务器设置。继续吗？")) return null;
+        if (!await ShowConfirmationAsync("确认导入", $"将登记 {candidates.Count} 个世界到当前服务器。\n设置来源：{((ImportSourceOption)source.SelectedItem).Label}\n\n外部来源不会被修改；原地登记会保留目录，复制导入后才会尝试清理当前 SaveGames 内的旧来源。不会修改全局服务器设置。继续吗？")) return null;
         return (validatedTag, choice);
     }
 

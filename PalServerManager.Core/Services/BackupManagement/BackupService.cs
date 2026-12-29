@@ -32,11 +32,27 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
                 foreach (var folder in Directory.EnumerateDirectories(source.Item2))
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    if (ReadEntry(folder, source.Item1 == BackupKind.Native) is { } entry) result.Add(entry);
+                    var native = source.Item1 == BackupKind.Native;
+                    if (!native && ReadSnapshotInfo(folder, worldGuid)?.SlotId != slotId) continue;
+                    if (ReadEntry(folder, native) is { } entry) result.Add(entry);
                 }
             }
             return (IReadOnlyList<BackupEntry>)result.OrderByDescending(entry => entry.CapturedAt).ToArray();
         }, cancellationToken);
+
+    // Listing needs the original slot as well as the UID. Restore and removal still verify the full snapshot.
+    private static SnapshotManifest? ReadSnapshotInfo(string folder, string uid)
+    {
+        var path = Path.Combine(folder, "manager-manifest.json");
+        if (!File.Exists(path)) return null;
+        PathSafety.RejectReparse(path);
+        try
+        {
+            var manifest = JsonSerializer.Deserialize(File.ReadAllBytes(path), ManagerJson.Default.SnapshotManifest);
+            return uid.Equals(manifest?.WorldUid, StringComparison.OrdinalIgnoreCase) ? manifest : null;
+        }
+        catch (JsonException) { return null; }
+    }
 
     private static BackupEntry? ReadEntry(string folder, bool isNative)
     {
@@ -380,7 +396,7 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
         if (!IsValidBackup(source) || !IsValidBackup(destination)) throw new InvalidOperationException("快照缺少非空的 Level.sav 和 LevelMeta.sav，或 Players 路径不是目录。");
         var expected = PayloadHashes(source);
         var actual = PayloadHashes(destination);
-        if (expected.Count != actual.Count || expected.Any(pair => !actual.TryGetValue(pair.Key, out var hash) || hash != pair.Value))
+        if (!HashMapsEqual(expected, actual))
             throw new InvalidOperationException("快照文件数量或 SHA-256 校验不匹配；原存档未被替换。");
     }
 
@@ -411,8 +427,7 @@ public sealed partial class BackupService(PalContext context, ServerProcessServi
         if (manifest.PayloadSha256 is not null)
         {
             var actual = PayloadHashes(path);
-            if (actual.Count != manifest.PayloadSha256.Count || actual.Any(pair =>
-                !manifest.PayloadSha256.TryGetValue(pair.Key, out var hash) || !string.Equals(hash, pair.Value, StringComparison.OrdinalIgnoreCase)))
+            if (!HashMapsEqual(actual, manifest.PayloadSha256))
                 throw new InvalidOperationException("备份清单的文件哈希不匹配。");
             if (manifest.PayloadBytes != PayloadBytes(path)) throw new InvalidOperationException("备份清单的文件大小不匹配。");
         }

@@ -49,7 +49,7 @@ public static class WorldSettingsEditorDialog
         header.Children.Add(new TextBlock
         {
             Text = includeGlobalSettings
-                ? "每个存档的设置分别保存在 JSON 配置档中。服务器名称等位于最下方的全局区域，不会进入存档配置。"
+                ? "每个存档的设置分别保存在 JSON 配置档中。全局区域仅显示服务器配置中已有的选项。"
                 : "仅编辑此存档的世界设置。ServerName、密码、端口等全局设置不会导入或改动。",
             Foreground = Brush("PalMutedTextBrush"),
             TextWrapping = TextWrapping.Wrap,
@@ -77,8 +77,9 @@ public static class WorldSettingsEditorDialog
             var definitions = WorldSettingsService.ProfileDefinitions.Where(item => item.Category == category).ToArray();
             body.Children.Add(BuildCategory(category, definitions, values, controls, items));
         }
-        if (includeGlobalSettings)
-            body.Children.Add(BuildCategory("服务器（全局共享）", WorldSettingsService.GlobalDefinitions, globals, controls, items,
+        var globalDefinitions = WorldSettingsService.GlobalDefinitions.Where(item => globals.ContainsKey(item.Key)).ToArray();
+        if (includeGlobalSettings && globalDefinitions.Length > 0)
+            body.Children.Add(BuildCategory("服务器（全局共享）", globalDefinitions, globals, controls, items,
                 "这些值由所有存档共享；管理器不会把它们写入任何存档 profile。AdminPassword、REST、端口和 RCON 不在此处管理。"));
 
         var utility = new Grid { ColumnSpacing = 8, Margin = new Thickness(0, 2, 0, 0) };
@@ -253,7 +254,7 @@ public static class WorldSettingsEditorDialog
             try
             {
                 var profileResult = ReadControls(WorldSettingsService.ProfileDefinitions, controls);
-                var globalResult = includeGlobalSettings ? ReadControls(WorldSettingsService.GlobalDefinitions, controls) : globals;
+                var globalResult = includeGlobalSettings ? ReadControls(globalDefinitions, controls) : globals;
                 result = new WorldSettingsEditorResult(profileResult, globalResult, restart);
             }
             catch (Exception exception)

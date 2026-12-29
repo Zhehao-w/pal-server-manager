@@ -57,8 +57,7 @@ public sealed partial class WorldIdentityAuditService(
                 result.Issues.Add(new("AmbiguousWorldDirectory", $"存档 {slot.Id} · {slot.Tag} 应只包含一个世界 UID 目录，实际为 {actualWorlds.Length} 个。"));
             try
             {
-                var profile = await worldSettings.ReadProfileAsync(slot.Id, slot.WorldGuid!, previewUpgrade, cancellationToken);
-                WorldSettingsValueValidator.ValidateProfile(profile.Values);
+                await worldSettings.ReadProfileAsync(slot.Id, slot.WorldGuid!, previewUpgrade, cancellationToken);
             }
             catch (Exception exception) { result.Issues.Add(new("ProfileIdentity", exception.Message)); }
         }

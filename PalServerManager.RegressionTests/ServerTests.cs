@@ -334,8 +334,9 @@ internal static partial class RegressionCases
         var slot = fixture.Registry.Slots[0];
         var editor = fixture.Env.WorldSettings;
         await File.WriteAllTextAsync(paths.SettingsPath, WorldSection +
-            """OptionSettings=(ServerName="Local",ServerDescription="",ServerPassword="",ServerPlayerMaxNum=8,CrossplayPlatforms=(Steam),bIsShowJoinLeftMessage=True,bAllowClientMod=False,bIsUseBackupSaveData=True)""");
+            """OptionSettings=(ServerName="Local")""");
         var session = await editor.LoadEditorSessionAsync(slot);
+        Equal("ServerName", session.GlobalValues.Keys.Single());
         await File.AppendAllTextAsync(paths.SettingsPath, "\r\n; external edit");
         await ThrowsAsync<InvalidOperationException>(() => editor.SaveEditorResultAsync(slot, session,
             new WorldSettingsEditorResult(session.ProfileValues, session.GlobalValues, false)));

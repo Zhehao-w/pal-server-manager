@@ -28,7 +28,7 @@ internal static partial class RegressionCases
         var one = Path.Combine(world, "WorldOption.sav"); var many = Path.Combine(world, "WorldOptions.sav");
         await File.WriteAllTextAsync(one, "one"); await File.WriteAllTextAsync(many, "many");
         var service = new WorldOptionService(env.Slots, env.Log); var found = service.Detect(registry, 0);
-        Equal(2, found.Count); var disabled = await service.BackupAndDisableAsync(found[0]);
+        Equal(2, found.Count); var disabled = service.Disable(found[0]);
         True(!File.Exists(found[0].FilePath) && File.Exists(disabled), "WorldOption disable was not reversible");
     });
 

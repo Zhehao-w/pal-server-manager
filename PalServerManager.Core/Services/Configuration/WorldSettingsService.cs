@@ -219,9 +219,6 @@ public sealed partial class WorldSettingsService(PalContext context, LoggingServ
         File.Delete(path);
     }
 
-    public Task<byte[]> CaptureRuntimeIniAsync(CancellationToken cancellationToken = default) =>
-        File.ReadAllBytesAsync(context.ServerPaths.SettingsPath, cancellationToken);
-
     public Task<WorldSettingsProfile> LoadProfileAsync(int slotId, string expectedWorldGuid, CancellationToken cancellationToken = default) =>
         ReadProfileAsync(slotId, expectedWorldGuid, false, cancellationToken);
 
@@ -291,7 +288,11 @@ public sealed partial class WorldSettingsService(PalContext context, LoggingServ
     {
         var document = await PalWorldIniDocument.LoadAsync(path, cancellationToken);
         var values = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var definition in definitions) values[definition.Key] = document.GetRequiredValue(definition.Key);
+        foreach (var definition in definitions)
+        {
+            if (document.TryGetValue(definition.Key, out var value)) values[definition.Key] = value;
+            else if (!definition.IsGlobal) throw new InvalidOperationException($"配置中缺少设置 {definition.Key}。");
+        }
         return values;
     }
 

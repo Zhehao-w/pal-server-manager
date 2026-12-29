@@ -13,6 +13,8 @@ public sealed class ManagerSettings
 
 public sealed class SaveSlotRegistry
 {
+    internal bool CanRestoreId(int id) => id >= 0 && id < NextSlotId && !Slots.Any(slot => slot.Id == id);
+
     [JsonIgnore] internal byte[]? Revision { get; set; }
     [JsonPropertyName("version")] public int Version { get; set; } = 2;
     [JsonPropertyName("activeSlotId")] public int ActiveSlotId { get; set; }

@@ -7,8 +7,7 @@ namespace HaoHaoTianTian.PalHR.Services;
 
 public sealed record StoredBackup(int SlotId, string Tag, BackupEntry Entry, bool CanRemove, string? ArchivedUid = null)
 {
-    public bool AlreadyRegistered { get; init; }
-    public bool CanRestore => Entry.Kind == BackupKind.DeletedWorld && !AlreadyRegistered;
+    public bool CanRestore { get; init; }
 }
 
 public sealed partial class BackupService
@@ -50,7 +49,7 @@ public sealed partial class BackupService
             var entries = await ListWorldAsync(registry, slot.Id, ct);
             result.AddRange(Describe(slot, entries));
         }
-        result.AddRange(await Task.Run(() => DeletedCopies(registry), ct));
+        result.AddRange(await Task.Run(() => DeletedCopies(registry, result.Select(x => x.Entry.Path).ToHashSet()), ct));
         return result;
     }
 
@@ -61,7 +60,7 @@ public sealed partial class BackupService
             x.Kind != BackupKind.Native && x.HasManagerManifest && x.CapturedAt < newest[x.Kind]));
     }
 
-    private List<StoredBackup> DeletedCopies(SaveSlotRegistry registry)
+    private List<StoredBackup> DeletedCopies(SaveSlotRegistry registry, HashSet<string>? listed = null)
     {
         var result = new List<StoredBackup>();
         if (!Directory.Exists(BackupRoot)) return result;
@@ -70,17 +69,15 @@ public sealed partial class BackupService
         {
             var uid = Path.GetFileName(root);
             if (!Guid.TryParseExact(uid, "N", out _)) continue;
-            var registered = registry.Slots.Any(s => uid.Equals(s.WorldGuid, StringComparison.OrdinalIgnoreCase));
+            var registered = registry.Slots.FirstOrDefault(s => uid.Equals(s.WorldGuid, StringComparison.OrdinalIgnoreCase));
             PathSafety.RejectReparse(root);
-            foreach (var path in registered ? Array.Empty<string>() : Directory.EnumerateDirectories(root))
+            foreach (var path in Directory.EnumerateDirectories(root))
             {
-                if (ReadEntry(path, false) is not { HasManagerManifest: true } entry) continue;
-                SnapshotManifest? manifest;
-                try { manifest = JsonSerializer.Deserialize(File.ReadAllBytes(Path.Combine(path, "manager-manifest.json")), ManagerJson.Default.SnapshotManifest); }
-                catch (JsonException) { continue; }
-                if (manifest is null || !uid.Equals(manifest.WorldUid, StringComparison.OrdinalIgnoreCase)) continue;
+                if (listed?.Contains(path) == true) continue;
+                var manifest = ReadSnapshotInfo(path, uid);
+                if (manifest == null || manifest.SlotId == registered?.Id || ReadEntry(path, false) is not { } entry) continue;
                 var removable = manifest is { SchemaVersion: 1, PayloadSha256: not null, WorldOptionSha256: not null };
-                result.Add(new(manifest.SlotId, $"{manifest.ManagementTag} · 未登记 · {uid}", entry, removable, uid));
+                result.Add(new(manifest.SlotId, $"{manifest.ManagementTag} · 历史编号 {manifest.SlotId} · {uid}", entry, removable, uid));
             }
             foreach (var path in Directory.EnumerateDirectories(root, "before-delete-*"))
             {
@@ -95,9 +92,11 @@ public sealed partial class BackupService
                 if (m is not { SchemaVersion: 1, FilesSha256.Count: > 0 } ||
                     !uid.Equals(m.WorldUid, StringComparison.OrdinalIgnoreCase)) continue;
                 var bytes = DirectoryBytes(path);
-                result.Add(new(m.SlotId, $"{m.Label} · {(registered ? "已登记" : "已删除")} · {uid}", new BackupEntry(BackupKind.DeletedWorld,
+                var available = registry.CanRestoreId(m.SlotId);
+                var status = registered != null ? "已登记" : available ? "已删除" : $"原编号 {m.SlotId} 不可用";
+                result.Add(new(m.SlotId, $"{m.Label} · {status} · {uid}", new BackupEntry(BackupKind.DeletedWorld,
                     "删除恢复副本", name, m.CreatedUtc, m.CreatedUtc.LocalDateTime.ToString("yyyy-MM-dd HH:mm:ss"),
-                    CountPlayerSaves(Path.Combine(path, "parked", uid)), bytes / 1048576d, path), true) { AlreadyRegistered = registered });
+                    CountPlayerSaves(Path.Combine(path, "parked", uid)), bytes / 1048576d, path), true) { CanRestore = registered == null && available });
             }
         }
         return result;
@@ -142,8 +141,6 @@ public sealed partial class BackupService
         if (File.Exists(context.StatePaths.PendingOperationPath) || SteamCmdProvider.IsUpdatePending(context.ServerPaths.ServerRoot))
             throw new InvalidOperationException("有未完成的操作，请恢复后再清理。");
     }
-
-    public Task RemoveOldAsync(StoredBackup selected) => RemoveBatchAsync([selected]);
 
     public Task RemoveBatchAsync(IReadOnlyList<StoredBackup> selected) =>
         ServerOperations.For(context).RunAsync(async () =>

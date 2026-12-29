@@ -249,12 +249,10 @@ public sealed class ServerStateService(AppPaths app, SafeFileService files)
 
     private static SaveSlotRegistry BuildRegistry(DiscoveredWorld active, string saveRoot)
     {
-        const int id = 0;
-        var tag = SaveSlotService.ValidateTag("世界 0");
+        var id = SaveSlotService.NextFreeId(saveRoot);
+        var tag = $"世界 {id}";
         var parkedFolder = SaveSlotService.NewParkedFolderName(id, tag);
-        if (Directory.Exists(Path.Combine(saveRoot, parkedFolder)))
-            throw new InvalidOperationException("当前世界预留的停放目录已存在；请先检查 SaveGames。");
-        return new SaveSlotRegistry { ActiveSlotId = id, NextSlotId = 1, Slots =
+        return new SaveSlotRegistry { ActiveSlotId = id, NextSlotId = id + 1, Slots =
             [new SaveSlot { Id = id, Tag = tag, WorldGuid = active.WorldGuid, ParkedFolder = parkedFolder }] };
     }
 
@@ -283,7 +281,6 @@ public sealed class ServerStateService(AppPaths app, SafeFileService files)
                 throw new InvalidOperationException($"存档 {slot.Id} 的世界设置身份无效。");
             if (profile.SchemaVersion == WorldSettingsService.CurrentProfileSchema)
             {
-                WorldSettingsValueValidator.ValidateProfile(profile.Values);
                 var staged = new PalContext(AppPaths.ForExplicitRoots(root, root),
                     new ServerPaths(server.ServerRoot), new ServerStatePaths(root));
                 var worldSettings = new WorldSettingsService(staged, new LoggingService(staged), new SafeFileService());
