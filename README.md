@@ -33,15 +33,19 @@ PalServerManager is an unofficial WinUI 3 desktop utility for people who run a l
 
 ## Download
 
-Download [**PalServerManager.exe**](https://github.com/Zhehao-w/pal-server-manager/releases/latest/download/PalServerManager.exe) for Windows x64 and save it in a dedicated writable folder separate from PalServer. See the [v3.1.1 release and upgrade notes in Chinese](docs/v3.1.1.md).
+Download [**PalServerManager.exe**](https://github.com/Zhehao-w/pal-server-manager/releases/latest/download/PalServerManager.exe) for Windows x64 and save it in a dedicated writable folder separate from PalServer. See the [v3.1.2 release and upgrade notes in Chinese](docs/v3.1.2.md).
 
-The v3.0.0 executable is about **38 MiB** and includes .NET 10 and the Windows App SDK. The first launch extracts runtime files to a per-user cache. Portable data stays in `Data\` beside the EXE. Open **管理设置 → 关于与许可** for the embedded license and asset notices.
+The single executable includes .NET 10 and the Windows App SDK. The first launch extracts runtime files to a per-user cache. Portable data stays in `Data\` beside the EXE. Open **管理设置 → 关于与许可** for the embedded license and asset notices.
 
 To verify the download, compare the PowerShell output below with `SHA256SUMS.txt` from the [same release](https://github.com/Zhehao-w/pal-server-manager/releases).
 
 ```powershell
 Get-FileHash .\PalServerManager.exe -Algorithm SHA256
 ```
+
+### Upgrading from v3.x
+
+Exit the Manager and replace only `PalServerManager.exe` in its current folder. Keep `Data`, `.data-location.json` and any installed tools in place. If you use AppData, keep using the same data location. Check the active world after reopening. Exiting cancels pending Manager schedules, so set any needed shutdown time again.
 
 ### Upgrading from v2.5.0
 
@@ -61,7 +65,7 @@ Close the Manager and put PalServerManager.exe in the old Manager folder. Launch
 
 ## Quick Start
 
-1. Save the v3.0.0 or later EXE in its own folder.
+1. Save the downloaded EXE in its own writable folder outside PalServer.
 2. Run `PalServerManager.exe`.
 3. To install a new server, see [SteamCMD setup](#install-migrate-or-update-with-steamcmd). Otherwise, select your server's `PalServer.exe` (or use **Auto Detect**).
 4. Setup checks the server installation, current world identity and launch configuration separately. Choose **接入并继续** (“Attach and continue”) once the world check passes. Attaching registers the existing `SaveGames\0` world in place; it does not change saves or configuration.
@@ -86,7 +90,7 @@ Existing installations from the Steam desktop app continue to work. Update those
 
 ## Launch configuration and REST
 
-The **检查启动配置** button is available during server setup, in the world picker, and in the main window. It checks the selected local installation and reports specific problems without changing files. Manager-initiated launches, including restart and restore-and-start, also check configuration before changing saves or shutting down a running server. An offline pass is not a successful launch. When the selected managed server is already running, the main-window check also tries its local REST `info` endpoint and matches the returned world UID.
+The **检查启动配置** button is available during server setup, in the world picker, and in the main window. It checks the selected local installation and reports specific problems without changing files. Manager-initiated launches, including restart and restore-and-start, also check configuration before changing saves or shutting down a running server. When PalServer is stopped, the check flags a REST port already in use. If you see a conflict, choose an unused TCP port and recheck. Start the server to verify the actual REST connection. When the selected managed server is already running, the main-window check also tries its local REST `info` endpoint and matches the returned world UID.
 
 1. Stop PalServer normally. For an existing UTF-8 configuration, choose **快速修复** (or **修改 REST**), enter a port and password, then **保存并复查**. Leave the password blank to keep a valid existing one. This enables REST and atomically updates the INI without creating a backup. For managed worlds use the world picker or main window. Resolve conflicting world IDs or duplicate settings manually first.
 2. For manual changes, use **用记事本打开配置** or open that INI yourself. For a new installation with no settings file, copy `DefaultPalWorldSettings.ini` from the PalServer directory to `Pal\Saved\Config\WindowsServer\PalWorldSettings.ini`; do not replace an existing file with the template. Let the server generate `GameUserSettings.ini` and its first save before setup, if needed.
@@ -94,6 +98,13 @@ The **检查启动配置** button is available during server setup, in the world
 4. The Manager verifies the local TCP listener belongs to the selected installation before sending REST credentials to `127.0.0.1`. If the world UID does not match, check the active world, REST port and running process before retrying. Do not forward or expose the REST port to the internet. The check never modifies firewall settings or displays the password.
 
 See Pocketpair’s [dedicated server settings](https://docs.palworldgame.com/settings-and-operation/configuration/) for background.
+
+## Changes in 3.1.2
+
+- **Scheduled shutdown** applies only to the running server instance. A stop or restart cancels the schedule, even when the same world starts again. The PC stays on by default. Enable **预约关服后关闭电脑** only if you also want Windows to shut down.
+- **Save checks** require nonempty `Level.sav` and `LevelMeta.sav`. Incomplete backups are excluded from rollback. Cancelling a deleted-world restore during copying cleans up the partial copy so it won't block startup.
+- **Backup space** matches Manager snapshots by world UID and slot number. If you reimport a world under a new number, earlier snapshots remain available for manual cleanup under their original number. They are excluded from rollback and automatic cleanup. Restoring a deleted world requires its original slot to be free and its UID to be unregistered.
+- **Dashboard** clears metrics that fail to refresh and marks the update as incomplete. Use **选世界并启动…** to choose and start a world when the server is stopped. The world editor shows only global options present in your INI. Custom imports leave those options alone.
 
 ## Changes in 3.1.1
 
@@ -135,7 +146,7 @@ New setups store Manager state in `Data\` next to the application. It includes r
 - For later moves, exit Manager and stop PalServer, then copy **both complete folders**: the Manager folder (including `Data\`) and the PalServer folder (including `Pal\Saved`). Don't move a server mid-transaction. When replacing the Manager EXE, keep your existing `Data\`.
 - If the PalServer location changes, choose **重新定位…** and select its new `PalServer.exe`. Manager checks the worlds before updating the path and retains the original registration. If the old path is still reachable, use **管理设置 → 服务器设置…** before starting the server, or launch `PalServerManager.exe --setup` directly.
 
-If you only have an existing PalServer folder and **no** Manager data, use **接入并继续** to register its current world first. Then import any additional copied slots. Where safe, the Manager adopts copied canonical folders such as `0 - Slot NNN - <tag>` in place.
+If you only have an existing PalServer folder and **no** Manager data, use **接入并继续** to register its current world first. The Manager picks a free slot number, skipping parked folders already on disk. Use **扫描与导入** for the remaining worlds. When a folder such as `0 - Slot NNN - <tag>` can be registered in place, the Manager keeps its number and label. Use **修改标签** after registration to rename it.
 
 External worlds use the safe copy-and-verify import path, and their original source remains untouched. An unregistered noncanonical source already inside the current managed SaveGames is also copied and verified into a canonical folder. After successful registration, its old container may be removed only if it is unchanged and contains no extra content; cleanup failure does not invalidate the successfully imported copy. Stop PalServer before importing worlds.
 
