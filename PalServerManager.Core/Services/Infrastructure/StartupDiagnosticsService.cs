@@ -22,9 +22,23 @@ public static class StartupDiagnosticsService
 
     public static void Write(AppPaths app, RegisteredServer? selected = null)
     {
-        var line = $"[{DateTimeOffset.Now:O}] {Describe(app, selected)}{Environment.NewLine}";
+        Append(app, Describe(app, selected));
+    }
+
+    public static void WriteFailure(AppPaths app, string stage, Exception error)
+    {
+        // Never include raw exception messages, command lines or settings in diagnostics.
+        var details = new StringBuilder($"v{ManagerProduct.Version} {stage}");
+        for (Exception? e = error; e != null; e = e.InnerException)
+            details.AppendLine($" {e.GetType().FullName} 0x{e.HResult:X8}").AppendLine(e.StackTrace);
+        Append(app, details.ToString());
+    }
+
+    private static void Append(AppPaths app, string message)
+    {
         try
         {
+            var line = $"[{DateTimeOffset.Now:O}] {message}{Environment.NewLine}";
             lock (Gate)
             {
                 Directory.CreateDirectory(app.AppLogRoot);

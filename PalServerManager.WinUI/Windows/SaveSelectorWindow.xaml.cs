@@ -30,6 +30,20 @@ public sealed partial class SaveSelectorWindow : Window
 
     public SaveSelectorViewModel ViewModel { get; }
 
+    // Exercise the published XAML binding without starting SteamCMD or a server.
+    internal async Task<bool> VerifyBindingAsync(SaveSlotRegistry registry)
+    {
+        Activated -= SaveSelectorWindow_Activated;
+        Bindings.Initialize();
+        await ViewModel.InitializeAsync();
+        SaveList.UpdateLayout();
+        var valid = SaveList.Items.Count == registry.Slots.Count &&
+            SaveList.SelectedItem is SaveSlotDisplay selected && selected.Id == registry.ActiveSlotId &&
+            selected.State == "当前" && ViewModel.StartSelectedCommand.CanExecute(null);
+        Dismiss();
+        return valid;
+    }
+
     public SaveSelectorWindow(SaveSelectorViewModel viewModel, WorldSettingsService worldSettings,
         SaveSlotService slots, WorldDiscoveryService discovery, WorldImportService importer, ServerManagerService manager,
         string serverRoot, Func<XamlRoot, Task> showDataLocationAsync)
@@ -146,6 +160,7 @@ public sealed partial class SaveSelectorWindow : Window
         catch (Exception error)
         {
             MigrationNotice.Visibility = Visibility.Collapsed;
+            App.LogFailure("SaveSelector.Scan", error);
             ViewModel.Feedback = "未能检查其他现有存档：" + error.Message;
         }
     }

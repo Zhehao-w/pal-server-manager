@@ -25,7 +25,11 @@ public partial class SaveSelectorViewModel(SaveSlotService slots, BackupService 
     public async Task InitializeAsync()
     {
         try { await ReloadAsync(); }
-        catch (Exception exception) { Feedback = $"读取存档失败：{exception.Message}"; }
+        catch (Exception exception)
+        {
+            App.LogFailure("SaveSelector.Load", exception);
+            Feedback = $"读取存档失败：{exception.Message}";
+        }
     }
 
     partial void OnSelectedSaveChanged(SaveSlotDisplay? value)

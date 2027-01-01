@@ -33,7 +33,7 @@ PalServerManager is an unofficial WinUI 3 desktop utility for people who run a l
 
 ## Download
 
-Download [**PalServerManager.exe**](https://github.com/Zhehao-w/pal-server-manager/releases/latest/download/PalServerManager.exe) for Windows x64 and save it in a dedicated writable folder separate from PalServer. See the [v3.1.2 release and upgrade notes in Chinese](docs/v3.1.2.md).
+Download [**PalServerManager.exe**](https://github.com/Zhehao-w/pal-server-manager/releases/latest/download/PalServerManager.exe) for Windows x64 and save it in a dedicated writable folder separate from PalServer. See the [v3.1.3 release and upgrade notes in Chinese](docs/v3.1.3.md).
 
 The single executable includes .NET 10 and the Windows App SDK. The first launch extracts runtime files to a per-user cache. Portable data stays in `Data\` beside the EXE. Open **管理设置 → 关于与许可** for the embedded license and asset notices.
 
@@ -98,6 +98,11 @@ The **检查启动配置** button is available during server setup, in the world
 4. The Manager verifies the local TCP listener belongs to the selected installation before sending REST credentials to `127.0.0.1`. If the world UID does not match, check the active world, REST port and running process before retrying. Do not forward or expose the REST port to the internet. The check never modifies firewall settings or displays the password.
 
 See Pocketpair’s [dedicated server settings](https://docs.palworldgame.com/settings-and-operation/configuration/) for background.
+
+## Changes in 3.1.3
+
+- Fixed a blank world list and WinUI crashes in the single-file build. Package checks now verify the bound list and active selection with two synthetic worlds.
+- Startup and world list failures now record the exception type, error code and stack trace in `Logs/Startup.log` under the selected Manager data folder.
 
 ## Changes in 3.1.2
 

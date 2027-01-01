@@ -43,6 +43,9 @@ internal static partial class RegressionCases
         await ThrowsAsync<InvalidOperationException>(() => service.MigrateAsync());
         Directory.Delete(interrupted);
         StartupDiagnosticsService.Write(service.PortablePaths);
+        StartupDiagnosticsService.WriteFailure(service.PortablePaths, "SaveSelector.Load", new InvalidOperationException("private-input"));
+        var diagnostics = await File.ReadAllTextAsync(Path.Combine(service.PortablePaths.AppLogRoot, "Startup.log"));
+        Equal(true, diagnostics.Contains("SaveSelector.Load System.InvalidOperationException 0x") && !diagnostics.Contains("private-input"));
         Equal(StateRootChoice.Legacy, service.Inspect());
         var extra = Path.Combine(service.PortablePaths.AppLogRoot, "other.log");
         await File.WriteAllTextAsync(extra, "keep");

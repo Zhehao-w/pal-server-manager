@@ -21,11 +21,22 @@ public partial class App : Application
     {
         _singleInstance = new Mutex(true, @"Local\PalServerManager-Standalone-v2", out _isPrimary);
         InitializeComponent();
-        UnhandledException += (_, args) => System.Diagnostics.Debug.WriteLine(args.Exception);
+        UnhandledException += (_, args) => LogFailure("WinUI", args.Exception);
+        AppDomain.CurrentDomain.UnhandledException += (_, args) =>
+        {
+            if (args.ExceptionObject is Exception error) LogFailure("Runtime", error);
+        };
+    }
+
+    private static AppPaths? _diagnostics;
+    internal static void LogFailure(string stage, Exception error)
+    {
+        if (_diagnostics is { } paths) StartupDiagnosticsService.WriteFailure(paths, stage, error);
+        else System.Diagnostics.Debug.WriteLine(error);
     }
 
     // Run through the published serializer, including trim and reflection settings.
-    private static async Task<bool> VerifySettingsAsync()
+    private static async Task<bool> VerifyPackageAsync()
     {
         var root = Directory.CreateTempSubdirectory("PalServerManager-check-").FullName;
         var context = new PalContext(AppPaths.ForExplicitRoots(Path.Combine(root, "App"), Path.Combine(root, "Data")),
@@ -34,12 +45,38 @@ public partial class App : Application
         {
             var settings = new SettingsService(context, new SafeFileService());
             await settings.SaveAsync(new ManagerSettings { IdleShutdownMinutes = 37 });
-            return (await settings.LoadAsync()).IdleShutdownMinutes == 37;
+            if ((await settings.LoadAsync()).IdleShutdownMinutes != 37) return false;
+            _diagnostics = context.AppPaths;
+            var safeFiles = new SafeFileService();
+            var logging = new LoggingService(context);
+            var processes = new ServerProcessService(context, logging);
+            var slots = new SaveSlotService(context, processes, logging, safeFiles);
+            var worldSettings = new WorldSettingsService(context, logging, safeFiles);
+            var identity = new WorldIdentityAuditService(context, slots, worldSettings);
+            var backups = new BackupService(context, processes, slots, worldSettings, safeFiles, logging);
+            var journal = new OperationJournalService(context, safeFiles);
+            var deletion = new DeleteWorldService(context, processes, slots, identity, backups, safeFiles, journal, logging);
+            var discovery = new WorldDiscoveryService(context.ServerPaths, context.StatePaths);
+            var manager = new ServerManagerService(context, processes, new PalRestApiService(context, HttpClient),
+                slots, worldSettings, new KeepAwakeService(), backups, identity, new WorldOptionService(slots, logging),
+                new PalServerBuildService(context, safeFiles), journal, safeFiles, new PowerService(), logging);
+            var registry = new SaveSlotRegistry { ActiveSlotId = 1 };
+            for (int i = 0; i < 2; i++)
+            {
+                var slot = new SaveSlot { Id = i, Tag = $"测试{i}", ParkedFolder = $"Slot{i}", WorldGuid = Guid.NewGuid().ToString("N").ToUpperInvariant() };
+                registry.Slots.Add(slot);
+                var world = Directory.CreateDirectory(Path.Combine(slots.GetSlotPath(registry, i), slot.WorldGuid));
+                foreach (var name in new[] { "Level.sav", "LevelMeta.sav" })
+                    await File.WriteAllTextAsync(Path.Combine(world.FullName, name), "synthetic");
+            }
+            await slots.SaveAsync(registry);
+            var vm = new SaveSelectorViewModel(slots, backups, worldSettings, deletion, manager);
+            var selector = new SaveSelectorWindow(vm, worldSettings, slots, discovery, manager.Importer, manager, context.ServerPaths.ServerRoot, _ => Task.CompletedTask);
+            return await selector.VerifyBindingAsync(registry);
         }
         finally
         {
-            File.Delete(context.StatePaths.ManagerSettingsPath);
-            Directory.Delete(root);
+            Directory.Delete(root, recursive: true);
         }
     }
 
@@ -53,7 +90,7 @@ public partial class App : Application
             var portable = new PortableStateService(app).PortablePaths;
             var valid = PathSafety.PathsEqual(expected, portable.LocalStateRoot)
                 && Resources["CompactPalButtonStyle"] is Style && ManagerDialogs.Notices().Length > 0
-                && await VerifySettingsAsync();
+                && await VerifyPackageAsync();
             Environment.Exit(valid ? 0 : 1);
             return;
         }
@@ -80,6 +117,7 @@ public partial class App : Application
             }
             var automatic = dataChoice is null;
             activeData = appPaths;
+            _diagnostics = appPaths;
             await storage.EnsureWritableAsync(appPaths);
             if (dataChoice is not null)
             {
@@ -169,6 +207,7 @@ public partial class App : Application
         }
         catch (Exception exception)
         {
+            LogFailure("Startup", exception);
             var window = new Window { Title = $"{ProductName} · v{Version}", SystemBackdrop = new Microsoft.UI.Xaml.Media.MicaBackdrop() };
             var panel = new StackPanel { Padding = new Thickness(32), Spacing = 12, Background = (Microsoft.UI.Xaml.Media.Brush)Resources["PalWindowTintBrush"] };
             panel.Children.Add(new TextBlock { Text = ProductName, FontSize = 14, Foreground = (Microsoft.UI.Xaml.Media.Brush)Resources["PalMutedTextBrush"] });
